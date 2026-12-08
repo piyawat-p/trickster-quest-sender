@@ -1,4 +1,5 @@
 using System.Media;
+using System.Net.Sockets;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -138,6 +139,11 @@ public partial class MainWindow : Window
         if (steps.FirstOrDefault(s => s.Kind == StepKind.WaitText && string.IsNullOrWhiteSpace(s.Text)) is { } noText)
         {
             _vm.Status = $"ยังไม่ได้ใส่ข้อความ: {noText.Name}";
+            return;
+        }
+        if (steps.Any(StepKinds.UsesScreenReading) && BrowserStartProblem() is { } browserProblem)
+        {
+            _vm.Status = browserProblem;
             return;
         }
 
@@ -501,6 +507,12 @@ public partial class MainWindow : Window
 
     private void TestHtml_Click(object sender, RoutedEventArgs e)
     {
+        if (BrowserStartProblem() is { } problem)
+        {
+            _vm.HtmlResult = "";
+            _vm.Status = problem;
+            return;
+        }
         var page = _browser.Current();
         _vm.HtmlResult = page is { Active: true } ? string.Join(Environment.NewLine, page.Lines) : "";
         _vm.Status = page switch
@@ -510,6 +522,13 @@ public partial class MainWindow : Window
             _ => "ยังไม่เชื่อม HTML — กดไอคอนส่วนขยายในแท็บเกม",
         };
     }
+
+    private string? BrowserStartProblem() => _browser.StartError switch
+    {
+        SocketError.AddressAlreadyInUse => "ช่องเชื่อม HTML ถูกใช้อยู่ — ปิดแอป Trickster Quest Sender ตัวอื่นแล้วเปิดแอปนี้ใหม่",
+        { } error => $"เปิดช่องเชื่อม HTML ไม่ได้ ({error})",
+        _ => null,
+    };
 
     // ------------------------------------------------------------------ saving & updates
 

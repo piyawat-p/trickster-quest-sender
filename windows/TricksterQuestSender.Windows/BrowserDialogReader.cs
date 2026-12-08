@@ -11,10 +11,11 @@ internal sealed class BrowserDialogReader : IDisposable
 {
     private const string Origin = "chrome-extension://ghpamapeechooemmlpknknfcncikgbmh";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    private readonly TcpListener _listener = new(IPAddress.Loopback, 47651);
+    private readonly TcpListener _listener = new(IPAddress.Loopback, 47651) { ExclusiveAddressUse = true };
     private readonly CancellationTokenSource _stop = new();
     private readonly object _gate = new();
     private (BrowserDialog Snapshot, long Received)? _latest;
+    public SocketError? StartError { get; }
 
     public BrowserDialogReader()
     {
@@ -23,8 +24,9 @@ internal sealed class BrowserDialogReader : IDisposable
             _listener.Start();
             _ = ReceiveAsync(_stop.Token);
         }
-        catch (SocketException)
+        catch (SocketException ex)
         {
+            StartError = ex.SocketErrorCode;
             _listener.Stop();
         }
     }

@@ -131,7 +131,7 @@
                     <TextBlock DockPanel.Dock="Right" VerticalAlignment="Center" Margin="10,0,0,0">
                         <Run Text="ส่งสำเร็จ"/> <Run Text="{Binding Completed, Mode=OneWay}"/> <Run Text="รอบ"/>
                     </TextBlock>
-                    <TextBlock Text="{Binding Status}" VerticalAlignment="Center" Margin="12,0,0,0" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Text="{Binding Status}" VerticalAlignment="Center" Margin="12,0,0,0" TextWrapping="Wrap"/>
                 </DockPanel>
                 <DockPanel Margin="0,4,0,0">
                     <TextBlock x:Name="VersionText" DockPanel.Dock="Right" Foreground="Gray" FontSize="11" Margin="8,0,0,0"/>

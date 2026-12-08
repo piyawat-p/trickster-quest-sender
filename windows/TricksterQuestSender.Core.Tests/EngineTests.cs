@@ -177,6 +177,31 @@ public class EngineTests
     }
 
     [Fact]
+    public async Task Html_only_waits_for_the_browser_to_connect_after_start()
+    {
+        var cfg = QuestConfig.CreateThirdFloor(capturedNpc: true);
+        cfg.Unlimited = false;
+        cfg.Loops = 1;
+        var npc = new ScreenPoint(FakeGame.NpcLabel.X, FakeGame.NpcLabel.Y - 35);
+        cfg.Steps[0].X = npc.X;
+        cfg.Steps[0].Y = npc.Y;
+        cfg.Steps[2].X = EmptySpace.X;
+        cfg.Steps[2].Y = EmptySpace.Y;
+        var game = new FakeGame();
+        var clock = new FakeClock();
+        var connectsAt = clock.Now.AddMilliseconds(500);
+        var engine = new QuestEngine(game, screen: null, clock,
+            readBrowser: () => clock.Now >= connectsAt ? game.ReadBrowserDialog() : null);
+
+        var result = await engine.RunAsync(cfg, default, CancellationToken.None);
+
+        Assert.Equal(1, result.Completed);
+        Assert.Equal(new[] { npc, EmptySpace }, game.Clicks);
+        Assert.Equal(FakeGame.RookiePages, game.PressedOn);
+        Assert.Equal(0, game.OcrCalls);
+    }
+
+    [Fact]
     public async Task Ready_html_pages_are_pressed_without_an_extra_poll_delay_between_pages()
     {
         var game = new FakeGame();

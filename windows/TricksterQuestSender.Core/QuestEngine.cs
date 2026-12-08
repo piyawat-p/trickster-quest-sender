@@ -62,6 +62,7 @@ public sealed class QuestEngine
         CurrentLoop = 0;
         double scale = _screen?.PointScale ?? 1;
         bool htmlOnly = _screen is null;
+        bool needsHtml = htmlOnly && steps.Any(StepKinds.UsesScreenReading);
 
         if (htmlOnly)
         {
@@ -69,16 +70,19 @@ public sealed class QuestEngine
                 return Stop("เปลี่ยนขั้นหา NPC หรือคลิกข้อความเป็น “คลิกตำแหน่งที่จับไว้” แล้วจับจุดที่จะคลิก");
             if (steps.Any(step => step.Kind == StepKind.DialogUntilEnd && step.Key != "1"))
                 return Stop("โหมด HTML ใช้ปุ่ม 1 ในขั้นกดจนจบบทสนทนา");
-            bool needsHtml = steps.Any(StepKinds.UsesScreenReading);
-            if (needsHtml && _browserSession is null)
-                return Stop("เปิดแท็บเกมใน Chrome หรือ Edge แล้วกดไอคอนส่วนขยายให้ขึ้น HTML ก่อนเริ่ม");
             if (!needsHtml) _browserSession = null;
         }
 
         try
         {
-            Status("กำลังจะเริ่ม...");
+            Status(needsHtml ? "กำลังรอการเชื่อมต่อ HTML จากแท็บเกม..." : "กำลังจะเริ่ม...");
             await _clock.Delay(config.StartDelayMs, ct);
+            if (needsHtml)
+            {
+                _browserSession = await WaitForInitialBrowserAsync(ct);
+                if (_browserSession is null)
+                    return Stop("ยังไม่เชื่อม HTML — เปิดแท็บเกมแล้วกดไอคอนส่วนขยายให้ขึ้น HTML จากนั้นกด F8");
+            }
 
             ScreenPoint? lastClick = null, lastNpc = null;
             Guid? lastNpcStep = null;
@@ -276,6 +280,20 @@ public sealed class QuestEngine
     private BrowserDialog ReadBrowserDialog() =>
         _readBrowser?.Invoke() is { Active: true } snapshot && snapshot.Session == _browserSession
             ? snapshot : throw new BrowserDisconnectedException();
+
+    private async Task<Guid?> WaitForInitialBrowserAsync(CancellationToken ct)
+    {
+        var deadline = _clock.Now.AddMilliseconds(1500);
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (_readBrowser?.Invoke() is { Active: true } snapshot
+                && (_browserSession is null || _browserSession == snapshot.Session))
+                return snapshot.Session;
+            if (_clock.Now >= deadline) return null;
+            await _clock.Delay(50, ct);
+        }
+    }
 
     private static bool BrowserContains(BrowserDialog page, string text) =>
         page.Open && TextMatching.FindFuzzy(text, page.Lines.Select(line => new TextHit(line, default))) is not null;
