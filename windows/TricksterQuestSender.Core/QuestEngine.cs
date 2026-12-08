@@ -8,6 +8,7 @@ public sealed record RunResult(string Message, int Completed);
 /// </summary>
 public sealed class QuestEngine
 {
+    private const int BrowserPollMs = 25;
     private readonly IInputDriver _input;
     private readonly IScreenReader _screen;
     private readonly IClock _clock;
@@ -154,6 +155,7 @@ public sealed class QuestEngine
                         case StepKind.ClickStartMouse:
                             await _input.ClickAsync(startMouse, ct);
                             lastClick = startMouse;
+                            anchor = startMouse;
                             break;
 
                         case StepKind.ClickPoint:
@@ -161,11 +163,23 @@ public sealed class QuestEngine
                             {
                                 await _input.ClickAsync(pt, ct);
                                 lastClick = pt;
+                                if (!afterDialog) anchor = pt;
                                 // Closing the quest window: make sure it really closed, click again if not.
                                 for (int attempt = 1; afterDialog; attempt++)
                                 {
-                                    await _clock.Delay(400, ct);
-                                    if (!await DialogStillOpenAsync(anchor, ct)) break;
+                                    if (_lastDialogUsedBrowser)
+                                    {
+                                        if (await WaitForBrowserPageAsync(page => !page.Open, 400, ct))
+                                        {
+                                            _lastBrowserPage = null;
+                                            break;
+                                        }
+                                    }
+                                    else
+                                    {
+                                        await _clock.Delay(400, ct);
+                                        if (!await DialogStillOpenAsync(anchor, ct)) break;
+                                    }
                                     if (attempt >= 3)
                                         return Stop($"หยุด: คลิกปิดเควส 3 ครั้งแล้วหน้าต่างยังไม่ปิด — ลอง “จับตำแหน่ง” จุดว่างใหม่ (ส่งสำเร็จ {CompletedCount} รอบ)");
                                     Status($"{label}: หน้าต่างเควสยังไม่ปิด คลิกอีกครั้ง ({attempt + 1}/3)");
@@ -205,7 +219,7 @@ public sealed class QuestEngine
                         }
                     }
 
-                    afterDialog = step.Kind == StepKind.DialogUntilEnd;
+                    afterDialog = !restartRound && step.Kind == StepKind.DialogUntilEnd;
                     if (restartRound) break;
                     int jitter = config.JitterMs > 0 ? _random.Next(0, config.JitterMs + 1) : 0;
                     await _clock.Delay(step.DelayAfterMs + jitter, ct);
@@ -239,6 +253,22 @@ public sealed class QuestEngine
         _readBrowser?.Invoke() is { Active: true } snapshot && snapshot.Session == _browserSession
             ? snapshot : throw new BrowserDisconnectedException();
 
+    private async Task<bool> WaitForBrowserPageAsync(Func<BrowserDialog, bool> matches, int timeoutMs, CancellationToken ct)
+    {
+        var deadline = _clock.Now.AddMilliseconds(timeoutMs);
+        bool previousMatch = false;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            bool match = matches(ReadBrowserDialog());
+            if (match && previousMatch) return true;
+            previousMatch = match;
+            var remaining = (int)Math.Ceiling((deadline - _clock.Now).TotalMilliseconds);
+            if (remaining <= 0) return false;
+            await _clock.Delay(Math.Min(BrowserPollMs, remaining), ct);
+        }
+    }
+
     private async Task<DialogOutcome> RunBrowserDialogAsync(QuestStep step, string label, CancellationToken ct)
     {
         var required = TextMatching.Alternatives(step.Text);
@@ -250,6 +280,7 @@ public sealed class QuestEngine
         bool sawFloor = step.Floor <= 0;
         int presses = 0;
         string? candidate = null;
+        string? baselineEnd = null;
         DateTime? closedSince = null;
         var deadline = _clock.Now.AddMilliseconds(step.TimeoutMs);
 
@@ -284,10 +315,22 @@ public sealed class QuestEngine
                 {
                     int index = known.ToList().FindIndex(text => TextMatching.SameLine(text, page.Option));
                     bool endByText = ends.Any(text => TextMatching.SameLine(text, page.Option));
+                    string optionText = TextMatching.Normalize(page.Option);
+                    if (presses == 0 && !hasEnd && page.Lines.FirstOrDefault() is { } npc)
+                    {
+                        var rookieNames = QuestStep.DefaultNpcNames.Split(", ");
+                        var baseline = Baselines.BuiltIn.FirstOrDefault(set => set.Pages.Count > 1
+                            && (string.Equals(set.Npc, npc, StringComparison.OrdinalIgnoreCase)
+                                || (rookieNames.Contains(set.Npc, StringComparer.OrdinalIgnoreCase)
+                                    && rookieNames.Contains(npc, StringComparer.OrdinalIgnoreCase)))
+                            && TextMatching.Normalize(set.Pages[0].Text) == optionText);
+                        if (baseline is not null) baselineEnd = TextMatching.Normalize(baseline.Pages[^1].Text);
+                    }
                     if (known.Count > 0 && index < 0 && step.Floor <= 0 && !endByText)
                         return new(DialogOutcomeKind.UnknownPage, page.Option);
                     if (presses >= step.MaxPresses) return new(DialogOutcomeKind.TooManyPresses);
                     bool isEnd = endByText || (index >= 0 && index == known.Count - 1)
+                        || baselineEnd == optionText
                         || TextMatching.HasFloorItem(hits, step.Floor, bracketed: true);
                     Status($"{label}: กด 1 — {page.Option} (HTML)");
                     await _input.PressKeyAsync("1", ct);
@@ -296,18 +339,22 @@ public sealed class QuestEngine
                     candidate = null;
                     if (isEnd)
                     {
-                        await _clock.Delay(Math.Min(step.RetryMs, 1000), ct);
+                        // Some last pages stay visible until the saved close position is clicked.
+                        await WaitForBrowserPageAsync(
+                            next => !next.Open || (next.Option.Length > 0 && next.Signature != page.Signature),
+                            Math.Clamp(step.RetryMs, 250, 450), ct);
                         return new(success);
                     }
                     deadline = _clock.Now.AddMilliseconds(Math.Max(step.RetryMs, 1000));
+                    continue;
                 }
                 else candidate = page.Signature;
             }
             else candidate = null;
 
-            if (_clock.Now >= deadline)
+            if (closedSince is null && _clock.Now >= deadline)
                 return new(presses == 0 && !page.Open ? DialogOutcomeKind.NeverOpened : DialogOutcomeKind.BrowserStuck);
-            await _clock.Delay(50, ct);
+            await _clock.Delay(BrowserPollMs, ct);
         }
     }
 
@@ -554,12 +601,6 @@ public sealed class QuestEngine
     /// <summary>After the close click: is the quest window still there ("[1]" readable, or same picture)?</summary>
     private async Task<bool> DialogStillOpenAsync(ScreenPoint near, CancellationToken ct)
     {
-        if (_lastDialogUsedBrowser)
-        {
-            bool open = ReadBrowserDialog().Open;
-            if (!open) _lastBrowserPage = null;
-            return open;
-        }
         if (_lastOptionRect is not { } rect) return false;
         var frame = await _screen.ReadRegionFrameAsync(RegionAroundOption(rect), ct)
                     ?? await _screen.ReadScreenFrameAsync(near, ct);

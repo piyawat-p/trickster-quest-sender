@@ -67,7 +67,7 @@ public sealed class FakeGame : IInputDriver, IScreenReader
         Tick();
         var option = Page >= 0 ? _pages[Page] : "";
         return new BrowserDialog(_browserSession, Active: true, Focused: true, Open: Page >= 0, option, option,
-            Page >= 0 ? new[] { option, BodyText?.Invoke(Page) ?? "" } : Array.Empty<string>());
+            Page >= 0 ? new[] { NpcLabelText, option, BodyText?.Invoke(Page) ?? "" } : Array.Empty<string>());
     }
 
     /// <summary>Dialog text above the options, per page (default: "ข้อความบทสนทนาหน้า N").</summary>

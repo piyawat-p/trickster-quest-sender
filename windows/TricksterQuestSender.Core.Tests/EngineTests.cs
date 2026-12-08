@@ -126,6 +126,59 @@ public class EngineTests
         Assert.Equal(1, game.OcrCalls);
     }
 
+    [Theory]
+    [InlineData("Rookie G")]
+    [InlineData("Part-Timer G")]
+    public async Task Captured_points_repeat_the_rookie_quest_when_the_last_page_stays_open(string npcName)
+    {
+        var cfg = QuestConfig.CreateThirdFloor();
+        cfg.Unlimited = false;
+        cfg.Loops = 3;
+        cfg.JitterMs = 0;
+        var npc = new ScreenPoint(FakeGame.NpcLabel.X, FakeGame.NpcLabel.Y - 35);
+        cfg.Steps[0].Kind = StepKind.ClickPoint;
+        cfg.Steps[0].X = npc.X;
+        cfg.Steps[0].Y = npc.Y;
+        cfg.Steps[2].X = EmptySpace.X;
+        cfg.Steps[2].Y = EmptySpace.Y;
+        var game = new FakeGame { StaysOpenUntilEmptyClick = false, NpcLabelText = npcName };
+        var engine = new QuestEngine(game, game, new FakeClock(), readBrowser: () =>
+        {
+            var page = game.ReadBrowserDialog();
+            if (!page.Open && game.CompletedTurnIns == 1)
+                game.StaysOpenUntilEmptyClick = true;
+            return page;
+        });
+
+        var result = await engine.RunAsync(cfg, new ScreenPoint(10, 10), CancellationToken.None);
+
+        Assert.Equal(3, result.Completed);
+        Assert.Equal(3, game.CompletedTurnIns);
+        Assert.Equal(Enumerable.Repeat(new[] { npc, EmptySpace }, 3).SelectMany(points => points), game.Clicks);
+        Assert.Equal(Enumerable.Repeat(FakeGame.RookiePages, 3).SelectMany(pages => pages), game.PressedOn);
+        Assert.Equal(0, game.OcrCalls);
+    }
+
+    [Fact]
+    public async Task Ready_html_pages_are_pressed_without_an_extra_poll_delay_between_pages()
+    {
+        var game = new FakeGame();
+        var clock = new FakeClock();
+        var engine = new QuestEngine(game, game, clock, readBrowser: game.ReadBrowserDialog);
+        var pressTimes = new List<DateTime>();
+        engine.StatusChanged += status =>
+        {
+            if (status.Contains("กด 1 —")) pressTimes.Add(clock.Now);
+        };
+
+        var result = await engine.RunAsync(MainFlow(1), new ScreenPoint(10, 10), CancellationToken.None);
+
+        Assert.Equal(1, result.Completed);
+        Assert.Equal(FakeGame.RookiePages, game.PressedOn);
+        Assert.All(pressTimes.Zip(pressTimes.Skip(1)), pair =>
+            Assert.InRange((pair.Second - pair.First).TotalMilliseconds, 1, 40));
+    }
+
     [Fact]
     public async Task Browser_dialog_does_not_press_again_when_html_does_not_change()
     {
