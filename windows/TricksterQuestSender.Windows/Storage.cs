@@ -22,13 +22,21 @@ internal static class Storage
     public static AppState Load(out bool needsSave)
     {
         var state = LoadSaved();
-        needsSave = !state.ThirdFloorPresetAdded;
-        if (!needsSave) return state;
+        needsSave = false;
+        foreach (var step in state.Tabs.SelectMany(tab => tab.Config.Steps).Where(step => step.Kind == StepKind.ClickNPC))
+        {
+            step.Kind = StepKind.ClickPoint;
+            step.X = null;
+            step.Y = null;
+            needsSave = true;
+        }
+        if (state.ThirdFloorPresetAdded) return state;
 
+        needsSave = true;
         const string name = "3rd Floor";
         if (!state.Tabs.Any(tab => string.Equals(tab.Name, name, StringComparison.OrdinalIgnoreCase)))
         {
-            var tab = new Preset { Name = name, Config = QuestConfig.CreateThirdFloor(), IsRecorded = true };
+            var tab = new Preset { Name = name, Config = QuestConfig.CreateThirdFloor(capturedNpc: true) };
             state.Tabs.Add(tab);
             if (state.Tabs.Count == 1) state.ActiveTabId = tab.Id;
         }

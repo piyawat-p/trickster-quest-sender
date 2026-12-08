@@ -183,14 +183,15 @@ public sealed class QuestConfig : ObservableObject
         },
     };
 
-    public static QuestConfig CreateThirdFloor() => new()
+    public static QuestConfig CreateThirdFloor(bool capturedNpc = false) => new()
     {
         Loops = 10, Unlimited = true, JitterMs = 150, StartDelayMs = 300, StopIfMouseMoved = true,
         Steps =
         {
             new()
             {
-                Kind = StepKind.ClickNPC, Name = "หาแล้วคลิก NPC", Text = QuestStep.DefaultNpcNames,
+                Kind = capturedNpc ? StepKind.ClickPoint : StepKind.ClickNPC,
+                Name = capturedNpc ? "คลิก NPC ที่จับไว้" : "หาแล้วคลิก NPC", Text = QuestStep.DefaultNpcNames,
                 NpcOffsetY = -35, TimeoutMs = 500, DelayAfterMs = 0,
             },
             new()

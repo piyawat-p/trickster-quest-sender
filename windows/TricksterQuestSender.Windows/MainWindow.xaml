@@ -136,7 +136,7 @@
                 <DockPanel Margin="0,4,0,0">
                     <TextBlock x:Name="VersionText" DockPanel.Dock="Right" Foreground="Gray" FontSize="11" Margin="8,0,0,0"/>
                     <TextBlock Foreground="Gray" FontSize="11" TextWrapping="Wrap"
-                               Text="ยืนใกล้ NPC ให้เห็นป้ายชื่อ → F8 เริ่ม → Esc / F8 หยุด"/>
+                               Text="เชื่อมแท็บเกมให้ขึ้น HTML → F8 เริ่ม → Esc / F8 หยุด"/>
                 </DockPanel>
             </StackPanel>
         </Border>
@@ -228,7 +228,7 @@
                                             <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
                                                 <TextBlock Text="รอเปิด (ms)" Style="{StaticResource Label}" Margin="0,0,4,0"/>
                                                 <TextBox Width="60" Text="{Binding TimeoutMs}"/>
-                                                <TextBlock Text="กดซ้ำถ้าค้าง (ms)" Style="{StaticResource Label}"/>
+                                                <TextBlock Text="รอเปลี่ยนหน้า (ms)" Style="{StaticResource Label}"/>
                                                 <TextBox Width="60" Text="{Binding RetryMs}"/>
                                                 <TextBlock Text="กดไม่เกิน" Style="{StaticResource Label}"/>
                                                 <TextBox Width="40" Text="{Binding MaxPresses}"/>
@@ -283,21 +283,14 @@
             <DockPanel Grid.Row="2" Margin="0,6,0,0">
                 <Button Content="+ เพิ่มขั้นตอน" Click="AddStep_Click"/>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
-                    <Button Content="📸 เก็บภาพตั้งต้น" Margin="0,0,6,0" Click="CaptureBaseline_Click"
-                            Visibility="{Binding IsDevMode, Converter={StaticResource BoolVis}}"
-                            ToolTip="โหมดนักพัฒนา: เล่น 1 รอบ แอปเก็บภาพทุกหน้าเป็นภาพตั้งต้น (ไม่แตะขั้นตอนของแท็บ)"/>
-                    <Button Content="📁" Margin="0,0,6,0" Click="OpenBaselines_Click"
-                            Visibility="{Binding IsDevMode, Converter={StaticResource BoolVis}}"
-                            ToolTip="เปิดโฟลเดอร์ภาพตั้งต้นของเครื่องนี้"/>
-                    <Button Content="ทดสอบหา NPC" Margin="0,0,6,0" Click="TestNpc_Click"/>
-                    <Button Content="ทดสอบอ่านจอ" Click="TestOcr_Click" ToolTip="ทดสอบอ่านข้อความบนจอ"/>
+                    <Button Content="ทดสอบอ่าน HTML" Click="TestHtml_Click" ToolTip="ตรวจการเชื่อมต่อกับแท็บเกม"/>
                 </StackPanel>
             </DockPanel>
 
             <TextBox Grid.Row="3" Margin="0,6,0,0" Height="70" IsReadOnly="True" TextWrapping="Wrap"
                      VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11"
-                     Text="{Binding OcrResult}"
-                     Visibility="{Binding OcrResult, Converter={StaticResource NonEmptyVis}}"/>
+                     Text="{Binding HtmlResult}"
+                     Visibility="{Binding HtmlResult, Converter={StaticResource NonEmptyVis}}"/>
 
             <WrapPanel Grid.Row="4" Margin="0,6,0,0">
                 <CheckBox Content="วนไม่จำกัด (หยุดเมื่อเช็กไม่ผ่าน)" IsChecked="{Binding Config.Unlimited}" VerticalAlignment="Center"/>

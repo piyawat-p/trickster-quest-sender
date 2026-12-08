@@ -142,7 +142,7 @@ public class EngineTests
         cfg.Steps[2].X = EmptySpace.X;
         cfg.Steps[2].Y = EmptySpace.Y;
         var game = new FakeGame { StaysOpenUntilEmptyClick = false, NpcLabelText = npcName };
-        var engine = new QuestEngine(game, game, new FakeClock(), readBrowser: () =>
+        var engine = new QuestEngine(game, screen: null, new FakeClock(), readBrowser: () =>
         {
             var page = game.ReadBrowserDialog();
             if (!page.Open && game.CompletedTurnIns == 1)
@@ -156,6 +156,23 @@ public class EngineTests
         Assert.Equal(3, game.CompletedTurnIns);
         Assert.Equal(Enumerable.Repeat(new[] { npc, EmptySpace }, 3).SelectMany(points => points), game.Clicks);
         Assert.Equal(Enumerable.Repeat(FakeGame.RookiePages, 3).SelectMany(pages => pages), game.PressedOn);
+        Assert.Equal(0, game.OcrCalls);
+    }
+
+    [Fact]
+    public async Task Html_only_stops_before_any_click_if_no_tab_is_connected()
+    {
+        var cfg = QuestConfig.CreateThirdFloor(capturedNpc: true);
+        cfg.Steps[0].X = FakeGame.NpcLabel.X;
+        cfg.Steps[0].Y = FakeGame.NpcLabel.Y - 35;
+        var game = new FakeGame();
+        var engine = new QuestEngine(game, screen: null, new FakeClock());
+
+        var result = await engine.RunAsync(cfg, default, CancellationToken.None);
+
+        Assert.Contains("ไอคอนส่วนขยายให้ขึ้น HTML", result.Message);
+        Assert.Empty(game.Clicks);
+        Assert.Equal(0, game.KeyPresses);
         Assert.Equal(0, game.OcrCalls);
     }
 

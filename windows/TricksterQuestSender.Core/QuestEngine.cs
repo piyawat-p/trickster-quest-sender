@@ -10,7 +10,8 @@ public sealed class QuestEngine
 {
     private const int BrowserPollMs = 25;
     private readonly IInputDriver _input;
-    private readonly IScreenReader _screen;
+    private readonly IScreenReader? _screen;
+    private IScreenReader Screen => _screen ?? throw new InvalidOperationException("ขั้นตอนนี้ต้องอ่านภาพหน้าจอ");
     private readonly IClock _clock;
     private readonly Random _random;
     private readonly Func<BrowserDialog?>? _readBrowser;
@@ -27,7 +28,7 @@ public sealed class QuestEngine
     private readonly IReadOnlyList<BaselineSet> _baselines;
     private bool _baselineWarned;
 
-    public QuestEngine(IInputDriver input, IScreenReader screen, IClock? clock = null, Random? random = null,
+    public QuestEngine(IInputDriver input, IScreenReader? screen, IClock? clock = null, Random? random = null,
                        IReadOnlyList<BaselineSet>? baselines = null, Func<BrowserDialog?>? readBrowser = null)
     {
         _baselines = baselines ?? Baselines.BuiltIn;
@@ -59,7 +60,20 @@ public sealed class QuestEngine
         _lastDialogUsedBrowser = false;
         CompletedCount = 0;
         CurrentLoop = 0;
-        double scale = _screen.PointScale;
+        double scale = _screen?.PointScale ?? 1;
+        bool htmlOnly = _screen is null;
+
+        if (htmlOnly)
+        {
+            if (steps.Any(step => step.Kind is StepKind.ClickNPC or StepKind.ClickText))
+                return Stop("เปลี่ยนขั้นหา NPC หรือคลิกข้อความเป็น “คลิกตำแหน่งที่จับไว้” แล้วจับจุดที่จะคลิก");
+            if (steps.Any(step => step.Kind == StepKind.DialogUntilEnd && step.Key != "1"))
+                return Stop("โหมด HTML ใช้ปุ่ม 1 ในขั้นกดจนจบบทสนทนา");
+            bool needsHtml = steps.Any(StepKinds.UsesScreenReading);
+            if (needsHtml && _browserSession is null)
+                return Stop("เปิดแท็บเกมใน Chrome หรือ Edge แล้วกดไอคอนส่วนขยายให้ขึ้น HTML ก่อนเริ่ม");
+            if (!needsHtml) _browserSession = null;
+        }
 
         try
         {
@@ -82,6 +96,7 @@ public sealed class QuestEngine
                 foreach (var step in steps)
                 {
                     ct.ThrowIfCancellationRequested();
+                    if (htmlOnly && _browserSession is not null) ReadBrowserDialog();
 
                     // If the mouse is no longer where we left it, the user took over: stop.
                     if (config.StopIfMouseMoved && lastClick is { } lc && _input.CursorPosition.DistanceTo(lc) > 30 * scale)
@@ -116,6 +131,7 @@ public sealed class QuestEngine
                         case StepKind.DialogUntilEnd:
                         {
                             _lastDialogUsedBrowser = _browserSession is not null && step.Key == "1";
+                            if (_lastDialogUsedBrowser) Status($"{label}: รอปุ่ม [1] จาก HTML");
                             var r = _lastDialogUsedBrowser
                                 ? await RunBrowserDialogAsync(step, label, ct)
                                 : await RunDialogAsync(step, label, anchor, ct);
@@ -196,7 +212,9 @@ public sealed class QuestEngine
                                 await _input.PressKeyAsync(step.Key, ct);
                                 break;
                             }
-                            var result = await PressWhenVisibleAsync(expect, step, label, anchor, ct);
+                            var result = htmlOnly
+                                ? await PressWhenVisibleInBrowserAsync(expect, step, label, ct)
+                                : await PressWhenVisibleAsync(expect, step, label, anchor, ct);
                             if (result == PressResult.NotFound)
                                 return Stop($"หยุด: ไม่เจอหน้า “{expect}” ในรอบที่ {loop}");
                             if (result == PressResult.Stuck)
@@ -207,6 +225,12 @@ public sealed class QuestEngine
                         case StepKind.WaitText:
                         case StepKind.ClickText:
                         {
+                            if (htmlOnly)
+                            {
+                                if (!await WaitForBrowserPageAsync(page => BrowserContains(page, step.Text), step.TimeoutMs, ct))
+                                    return Stop($"หยุด: ไม่เจอข้อความ “{step.Text}” ใน HTML (รอบที่ {loop})");
+                                break;
+                            }
                             var hit = await WaitForTextAsync(step.Text, step.TimeoutMs, anchor, ct);
                             if (hit is null)
                                 return Stop($"หยุด: ไม่เจอข้อความ “{step.Text}” ในรอบที่ {loop} (ส่งสำเร็จ {CompletedCount} รอบ)");
@@ -252,6 +276,22 @@ public sealed class QuestEngine
     private BrowserDialog ReadBrowserDialog() =>
         _readBrowser?.Invoke() is { Active: true } snapshot && snapshot.Session == _browserSession
             ? snapshot : throw new BrowserDisconnectedException();
+
+    private static bool BrowserContains(BrowserDialog page, string text) =>
+        page.Open && TextMatching.FindFuzzy(text, page.Lines.Select(line => new TextHit(line, default))) is not null;
+
+    private async Task<PressResult> PressWhenVisibleInBrowserAsync(string text, QuestStep step, string label, CancellationToken ct)
+    {
+        if (!await WaitForBrowserPageAsync(page => page.Focused && BrowserContains(page, text), step.TimeoutMs, ct))
+            return PressResult.NotFound;
+        var before = ReadBrowserDialog();
+        if (!before.Focused || !BrowserContains(before, text)) return PressResult.NotFound;
+        Status($"{label}: กด {step.Key} — {text} (HTML)");
+        await _input.PressKeyAsync(step.Key, ct);
+        return await WaitForBrowserPageAsync(
+            page => !page.Open || page.Signature != before.Signature || !BrowserContains(page, text),
+            step.RetryMs, ct) ? PressResult.Pressed : PressResult.Stuck;
+    }
 
     private async Task<bool> WaitForBrowserPageAsync(Func<BrowserDialog, bool> matches, int timeoutMs, CancellationToken ct)
     {
@@ -387,7 +427,7 @@ public sealed class QuestEngine
         bool baselinePending = !useRecordedImages && known.Count == 0 && _baselines.Count > 0;
         bool fromBaseline = false;
         bool hasEndRule = endAlts.Count > 0 || known.Count > 0 || floor > 0;
-        double scale = _screen.PointScale;
+        double scale = Screen.PointScale;
 
         bool sawRequired = requiredAlts.Count == 0;
         bool floorSeen = floor <= 0;
@@ -406,15 +446,15 @@ public sealed class QuestEngine
         {
             ct.ThrowIfCancellationRequested();
             var nextRead = _clock.Now.AddMilliseconds(60);
-            ScreenFrame? frame = _dialogRegion is { } region ? await _screen.ReadRegionFrameAsync(region, ct) : null;
+            ScreenFrame? frame = _dialogRegion is { } region ? await Screen.ReadRegionFrameAsync(region, ct) : null;
             bool readRegion = frame is not null;
-            frame ??= await _screen.ReadScreenFrameAsync(near, ct);
+            frame ??= await Screen.ReadScreenFrameAsync(near, ct);
             var option = TextMatching.FindDialogOption(step.Key, frame.Hits);
 
             // Not in the usual spot: check the whole screen before deciding the dialog is gone.
             if (option is null && readRegion && (missing >= 1 || presses == 0))
             {
-                frame = await _screen.ReadScreenFrameAsync(near, ct);
+                frame = await Screen.ReadScreenFrameAsync(near, ct);
                 option = TextMatching.FindDialogOption(step.Key, frame.Hits);
             }
             var hits = frame.Hits;
@@ -602,11 +642,11 @@ public sealed class QuestEngine
     private async Task<bool> DialogStillOpenAsync(ScreenPoint near, CancellationToken ct)
     {
         if (_lastOptionRect is not { } rect) return false;
-        var frame = await _screen.ReadRegionFrameAsync(RegionAroundOption(rect), ct)
-                    ?? await _screen.ReadScreenFrameAsync(near, ct);
+        var frame = await Screen.ReadRegionFrameAsync(RegionAroundOption(rect), ct)
+                    ?? await Screen.ReadScreenFrameAsync(near, ct);
         if (TextMatching.FindDialogOption("1", frame.Hits) is not null) return true;
         if (_lastDialogLook is null || frame.Image is null) return false;
-        var look = frame.Image.Fingerprint(ImageFingerprint.PageRect(rect, _screen.PointScale));
+        var look = frame.Image.Fingerprint(ImageFingerprint.PageRect(rect, Screen.PointScale));
         return look is not null && ImageFingerprint.Distance(look, _lastDialogLook) <= ImageFingerprint.PageChangeThreshold;
     }
 
@@ -620,7 +660,7 @@ public sealed class QuestEngine
 
     private ScreenRect RegionAroundOption(ScreenRect r)
     {
-        double s = _screen.PointScale;
+        double s = Screen.PointScale;
         return new ScreenRect(r.X - 80 * s, r.Y - 170 * s, 520 * s, 340 * s);
     }
 
@@ -657,10 +697,10 @@ public sealed class QuestEngine
     {
         if (_dialogRegion is { } region)
         {
-            var inRegion = TextMatching.FindFuzzy(text, await _screen.ReadRegionAsync(region, ct));
+            var inRegion = TextMatching.FindFuzzy(text, await Screen.ReadRegionAsync(region, ct));
             if (inRegion is not null || regionOnly) return inRegion;
         }
-        var hit = TextMatching.FindFuzzy(text, await _screen.ReadScreenAsync(near, ct));
+        var hit = TextMatching.FindFuzzy(text, await Screen.ReadScreenAsync(near, ct));
         if (hit is not null) _dialogRegion = RegionAroundOption(hit.Rect);
         return hit;
     }
@@ -672,7 +712,7 @@ public sealed class QuestEngine
         var deadline = _clock.Now.AddMilliseconds(timeoutMs);
         do
         {
-            var hit = TextMatching.FindFuzzy(text, await _screen.ReadScreenAsync(near, ct));
+            var hit = TextMatching.FindFuzzy(text, await Screen.ReadScreenAsync(near, ct));
             if (hit is not null) return hit;
             await _clock.Delay(250, ct);
         } while (_clock.Now < deadline);
@@ -685,8 +725,8 @@ public sealed class QuestEngine
         var deadline = _clock.Now.AddMilliseconds(timeoutMs);
         do
         {
-            var screens = await _screen.ReadAllDisplaysAsync(ct);
-            var hit = TextMatching.FindNpc(names, screens, prefer, 150 * _screen.PointScale);
+            var screens = await Screen.ReadAllDisplaysAsync(ct);
+            var hit = TextMatching.FindNpc(names, screens, prefer, 150 * Screen.PointScale);
             if (hit is not null) return hit;
             await _clock.Delay(250, ct);
         } while (_clock.Now < deadline);

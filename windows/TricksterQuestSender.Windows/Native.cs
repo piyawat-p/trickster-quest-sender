@@ -11,7 +11,6 @@ internal static class Native
     public const uint MOD_NOREPEAT = 0x4000;
     public const int WM_HOTKEY = 0x0312;
     public const uint VK_F8 = 0x77, VK_ESCAPE = 0x1B;
-    public const uint WDA_EXCLUDEFROMCAPTURE = 0x11;
 
     [StructLayout(LayoutKind.Sequential)]
     public struct POINT { public int X, Y; }
@@ -90,9 +89,6 @@ internal static class Native
 
     [DllImport("user32.dll")]
     public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
-
-    [DllImport("user32.dll")]
-    public static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
 
     [DllImport("user32.dll")]
     public static extern uint GetDpiForSystem();

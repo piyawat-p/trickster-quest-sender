@@ -16,8 +16,23 @@ public sealed record RecordedAction(
 /// </summary>
 public static class RecordingAnalyzer
 {
+    public static List<QuestStep> MakeBrowserSteps(IReadOnlyList<RecordedAction> actions)
+    {
+        var keys = actions.Where(action => action.Kind == RecordedActionKind.Key).ToList();
+        var options = keys.Select(action => TextMatching.FindDialogOption("1", action.Hits)?.Text).ToList();
+        if (keys.Count == 0 || keys.Any(action => action.Key != "1") || options.Any(string.IsNullOrWhiteSpace))
+            return new();
+        if (options.Select(option => TextMatching.Normalize(option!)).Distinct().Count() != options.Count)
+            return new();
+        if (!actions.TakeWhile(action => action.Kind != RecordedActionKind.Key)
+                    .Any(action => action.Kind == RecordedActionKind.Click))
+            return new();
+
+        return MakeSteps(actions, useCapturedNpc: true);
+    }
+
     /// <param name="scale">Screen units per point (see IScreenReader.PointScale).</param>
-    public static List<QuestStep> MakeSteps(IReadOnlyList<RecordedAction> actions, double scale = 1)
+    public static List<QuestStep> MakeSteps(IReadOnlyList<RecordedAction> actions, double scale = 1, bool useCapturedNpc = false)
     {
         var steps = new List<QuestStep>();
         var list = actions.ToList();
@@ -32,8 +47,16 @@ public static class RecordingAnalyzer
         if (npcIndex >= 0)
         {
             var click = list[npcIndex];
-            var label = NpcLabel(click.Point, click.Hits, scale);
-            if (label is not null)
+            var label = useCapturedNpc ? null : NpcLabel(click.Point, click.Hits, scale);
+            if (useCapturedNpc)
+            {
+                steps.Add(new QuestStep
+                {
+                    Kind = StepKind.ClickPoint, Name = "คลิก NPC ที่จับไว้",
+                    X = click.Point.X, Y = click.Point.Y, DelayAfterMs = 0,
+                });
+            }
+            else if (label is not null)
             {
                 // Search by name: the usual NPC names plus the label read here (if different).
                 var names = QuestStep.DefaultNpcNames.Split(',').Select(n => n.Trim()).ToList();

@@ -11,7 +11,7 @@ public sealed class MainViewModel : ObservableObject
     private bool _isRunning;
     private string _status = "พร้อม — ยืนใกล้ NPC แล้วกด F8 หรือปุ่มเริ่ม";
     private int _completed;
-    private string _ocrResult = "";
+    private string _htmlResult = "";
     private bool _alwaysOnTop = true;
     private string? _updateVersion;
     private bool _isRecording, _isAnalyzing, _autoRunAfterRecording = true;
@@ -65,9 +65,6 @@ public sealed class MainViewModel : ObservableObject
 
     public int RecordedCount { get => _recordedCount; set => Set(ref _recordedCount, value); }
 
-    private bool _isDevMode;
-    /// <summary>Developer tools (Ctrl+Shift+D): capture starting snapshots.</summary>
-    public bool IsDevMode { get => _isDevMode; set => Set(ref _isDevMode, value); }
     public bool AutoRunAfterRecording { get => _autoRunAfterRecording; set => Set(ref _autoRunAfterRecording, value); }
 
     /// <summary>Not running, recording or analysing: settings and tabs can be changed.</summary>
@@ -96,7 +93,7 @@ public sealed class MainViewModel : ObservableObject
 
     public string Status { get => _status; set => Set(ref _status, value); }
     public int Completed { get => _completed; set => Set(ref _completed, value); }
-    public string OcrResult { get => _ocrResult; set => Set(ref _ocrResult, value); }
+    public string HtmlResult { get => _htmlResult; set => Set(ref _htmlResult, value); }
     public bool AlwaysOnTop { get => _alwaysOnTop; set => Set(ref _alwaysOnTop, value); }
 
     public string? UpdateVersion
@@ -106,8 +103,6 @@ public sealed class MainViewModel : ObservableObject
     }
 
     public bool HasUpdate => UpdateVersion is not null;
-
-    public string OcrInfo { get; set; } = "";
 
     public AppState ToState() => new()
     {

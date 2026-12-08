@@ -16,6 +16,28 @@ public class RecordingTests
         BodyText = page => page == 4 ? LastPageBody : "ข้อความบทสนทนาหน้า " + page,
     };
 
+    [Fact]
+    public void Browser_recording_keeps_the_click_points_and_reads_every_page_from_html()
+    {
+        var npc = new ScreenPoint(900, 465);
+        var close = new ScreenPoint(200, 200);
+        var actions = new List<RecordedAction> { new(RecordedActionKind.Click, npc, "", [], null) };
+        actions.AddRange(FakeGame.RookiePages.Select(text =>
+            new RecordedAction(RecordedActionKind.Key, default, "1", [new TextHit(text, default)], null)));
+        actions.Add(new(RecordedActionKind.Click, close, "", [], null));
+
+        var steps = RecordingAnalyzer.MakeBrowserSteps(actions);
+
+        Assert.Equal(new[] { StepKind.ClickPoint, StepKind.DialogUntilEnd, StepKind.ClickPoint }, steps.Select(step => step.Kind));
+        Assert.Equal(npc, steps[0].Point);
+        Assert.Equal(close, steps[2].Point);
+        Assert.Equal(FakeGame.RookiePages, steps[1].KnownPages);
+        Assert.Equal(FakeGame.RookiePages[^1], steps[1].EndText);
+
+        actions[2] = actions[2] with { Hits = [] };
+        Assert.Empty(RecordingAnalyzer.MakeBrowserSteps(actions));
+    }
+
     private static QuestConfig RecordedFlow(string[] recordedPages, int loops)
     {
         // What a recording of the normal Rookie G round produces.

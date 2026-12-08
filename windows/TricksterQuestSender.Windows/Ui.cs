@@ -10,7 +10,12 @@ public sealed record KindOption(StepKind Value, string Label);
 public static class Ui
 {
     public static IReadOnlyList<KindOption> KindOptions { get; } =
-        Enum.GetValues<StepKind>().Select(k => new KindOption(k, StepKinds.Label(k))).ToList();
+        Enum.GetValues<StepKind>().Select(kind => new KindOption(kind, kind switch
+        {
+            StepKind.ClickNPC => "หา NPC (ขั้นตอนเดิม)",
+            StepKind.ClickText => "คลิกข้อความ (ขั้นตอนเดิม)",
+            _ => StepKinds.Label(kind),
+        })).ToList();
 
     public static IReadOnlyList<string> Keys => KeyNames.All;
 }

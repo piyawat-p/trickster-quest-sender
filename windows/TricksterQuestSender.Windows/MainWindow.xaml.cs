@@ -1,5 +1,3 @@
-using System.Diagnostics;
-using System.IO;
 using System.Media;
 using System.Windows;
 using System.Windows.Controls;
@@ -18,7 +16,6 @@ public partial class MainWindow : Window
     private readonly Updater _updater = new();
     private readonly DispatcherTimer _saveTimer;
     private readonly Stack<(Preset Tab, int Index)> _closedTabs = new();
-    private WindowsScreenReader? _screen;
     private HotkeyManager? _hotkeys;
     private int _escHotkey = -1;
     private CancellationTokenSource? _runCts;
@@ -53,17 +50,6 @@ public partial class MainWindow : Window
         _vm.ActiveTab = _vm.Tabs.FirstOrDefault(t => t.Id == state.ActiveTabId) ?? _vm.Tabs[0];
         _lastSaved = needsSave ? "" : Storage.Serialize(_vm.ToState());
 
-        try
-        {
-            _screen = new WindowsScreenReader();
-            if (!WindowsScreenReader.ThaiAvailable)
-                _vm.Status = $"OCR ยังอ่านภาษาไทยไม่ได้ (ใช้ {_screen.LanguageName}) — เพิ่มภาษาไทยใน Settings → Time & language → Language & region";
-        }
-        catch (Exception ex)
-        {
-            _vm.Status = ex.Message;
-        }
-
         // Save at most once a second, only when something changed.
         _saveTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _saveTimer.Tick += (_, _) => SaveIfChanged();
@@ -84,10 +70,6 @@ public partial class MainWindow : Window
 
     private void OnSourceInitialized(object? sender, EventArgs e)
     {
-        var hwnd = new WindowInteropHelper(this).Handle;
-        // Keep this window out of screenshots, so the keywords typed here are never "found" on screen.
-        Native.SetWindowDisplayAffinity(hwnd, Native.WDA_EXCLUDEFROMCAPTURE);
-
         _hotkeys = new HotkeyManager(this);
         if (_hotkeys.Register(Native.VK_F8, ToggleRun) < 0)
             _vm.Status = "ปุ่ม F8 ถูกโปรแกรมอื่นใช้อยู่ — ใช้ปุ่มเริ่มในหน้าต่างแทน";
@@ -132,11 +114,6 @@ public partial class MainWindow : Window
     private async void StartRun(bool fromHotkey)
     {
         if (!_vm.IsIdle || _vm.Config is null) return;
-        if (_screen is null)
-        {
-            _vm.Status = "อ่านหน้าจอไม่ได้ (OCR ไม่พร้อม)";
-            return;
-        }
 
         var config = _vm.Config.Copy(); // the run works on a snapshot
         var steps = config.Steps.Where(s => s.Enabled).ToList();
@@ -151,8 +128,14 @@ public partial class MainWindow : Window
             _vm.Status = $"ยังไม่ได้จับตำแหน่ง: {noPoint.Name}";
             return;
         }
-        if (steps.FirstOrDefault(s => s.Kind is StepKind.ClickNPC or StepKind.WaitText or StepKind.ClickText
-                                      && string.IsNullOrWhiteSpace(s.Text)) is { } noText)
+        var monitors = Native.MonitorBounds();
+        if (monitors.Count > 0 && steps.FirstOrDefault(s => s.Kind == StepKind.ClickPoint && s.Point is { } point
+                                                            && !monitors.Any(monitor => monitor.Contains(point))) is { } offScreen)
+        {
+            _vm.Status = $"ตำแหน่งอยู่นอกจอ — กดจับตำแหน่งใหม่: {offScreen.Name}";
+            return;
+        }
+        if (steps.FirstOrDefault(s => s.Kind == StepKind.WaitText && string.IsNullOrWhiteSpace(s.Text)) is { } noText)
         {
             _vm.Status = $"ยังไม่ได้ใส่ข้อความ: {noText.Name}";
             return;
@@ -166,7 +149,7 @@ public partial class MainWindow : Window
         StartButton.Content = "หยุด (Esc / F8)";
         RegisterEscape();
 
-        var engine = new QuestEngine(_input, _screen, baselines: AllBaselines(), readBrowser: _browser.Current);
+        var engine = new QuestEngine(_input, screen: null, readBrowser: _browser.Current);
         engine.StatusChanged += s => Dispatcher.InvokeAsync(() => _vm.Status = s);
         engine.CompletedChanged += n => Dispatcher.InvokeAsync(() => _vm.Completed = n);
 
@@ -335,12 +318,6 @@ public partial class MainWindow : Window
         if (!ctrl) return;
 
         if (e.Key == Key.R && shift) { StartRecording(); e.Handled = true; }
-        else if (e.Key == Key.D && shift)
-        {
-            _vm.IsDevMode = !_vm.IsDevMode;
-            _vm.Status = _vm.IsDevMode ? "โหมดนักพัฒนา: เปิด (Ctrl+Shift+D เพื่อปิด)" : "โหมดนักพัฒนา: ปิด";
-            e.Handled = true;
-        }
         else if (e.Key == Key.T && shift) { ReopenClosedTab(); e.Handled = true; }
         else if (e.Key == Key.T) { AddTab(); e.Handled = true; }
         else if (e.Key == Key.W && _vm.ActiveTab is { } active) { CloseTab(active); e.Handled = true; }
@@ -366,9 +343,8 @@ public partial class MainWindow : Window
     private void AddStep_Click(object sender, RoutedEventArgs e)
     {
         if (_vm.Config is not { } config) return;
-        // A round starts at the NPC, so an empty tab's first step is "find NPC by name".
         config.Steps.Add(config.Steps.Count == 0
-            ? QuestStep.NpcStep()
+            ? new QuestStep { Kind = StepKind.ClickPoint, Name = "คลิก NPC ที่จับไว้", DelayAfterMs = 0 }
             : new QuestStep { Kind = StepKind.Key, Name = $"ขั้นตอน {config.Steps.Count + 1}" });
     }
 
@@ -408,71 +384,24 @@ public partial class MainWindow : Window
     private void StopRecording_Click(object sender, RoutedEventArgs e) => StopRecording();
     private void CancelRecording_Click(object sender, RoutedEventArgs e) => CancelRecording();
 
-    // ------------------------------------------------------------------ starting snapshots (developer)
-
-    private static readonly string SnapshotRoot = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "TricksterQuestSender", "baselines");
-
-    /// <summary>Built-in snapshots + ones captured on this machine (newest captures are tried like the rest).</summary>
-    private static IReadOnlyList<BaselineSet> AllBaselines() =>
-        Baselines.BuiltIn.Concat(Baselines.LoadFolder(SnapshotRoot)).ToList();
-
-    private string? _snapshotFolder;
-
-    private void CaptureBaseline_Click(object sender, RoutedEventArgs e)
-    {
-        _snapshotFolder = Path.Combine(SnapshotRoot, DateTime.Now.ToString("yyyyMMdd-HHmmss"));
-        StartRecording();
-        if (_recorder is { } r)
-        {
-            r.SnapshotFolder = _snapshotFolder;
-            _vm.Status = "📸 เก็บภาพตั้งต้น — ซูมเบราว์เซอร์ 100% → คลิก NPC → กด 1 จนจบ → คลิกที่ว่างปิดเควส → F8";
-        }
-        else _snapshotFolder = null;
-    }
-
-    private void OpenBaselines_Click(object sender, RoutedEventArgs e)
-    {
-        Directory.CreateDirectory(SnapshotRoot);
-        Process.Start(new ProcessStartInfo("explorer.exe", $"\"{SnapshotRoot}\"") { UseShellExecute = true });
-    }
-
-    /// <summary>Writes baseline.json next to the page pictures and opens the folder.</summary>
-    private void SaveBaseline(string folder, IReadOnlyList<RecordedAction> actions)
-    {
-        var bounds = WindowsScreenReader.MonitorAt(_input.CursorPosition);
-        var set = Baselines.FromRecording(actions, $"{bounds.Width}x{bounds.Height}", _screen!.PointScale,
-                                          AppVersion, DateTime.Now);
-        if (set.Pages.Count == 0)
-        {
-            _vm.Status = "เก็บภาพตั้งต้นไม่ได้: ไม่เจอหน้าบทสนทนาที่มี [1] ระหว่างบันทึก";
-            return;
-        }
-        Directory.CreateDirectory(folder);
-        File.WriteAllText(Path.Combine(folder, "baseline.json"), Baselines.Serialize(new BaselineFile { Sets = { set } }));
-        _vm.Status = $"📸 เก็บภาพตั้งต้นแล้ว {set.Pages.Count} หน้า (ชั้น {set.Floor}) — เครื่องนี้ใช้ทันที · ส่งโฟลเดอร์นี้ให้ผู้พัฒนาเพื่อฝังในแอป";
-        try { Process.Start(new ProcessStartInfo("explorer.exe", $"\"{folder}\"") { UseShellExecute = true }); }
-        catch { }
-    }
-
     private void StartRecording()
     {
         if (!_vm.IsIdle || _vm.ActiveTab is not { } tab) return;
-        if (_screen is null)
+        if (_browser.Current() is not { Active: true } browser)
         {
-            _vm.Status = "อ่านหน้าจอไม่ได้ (OCR ไม่พร้อม)";
+            _vm.Status = "เชื่อมแท็บเกมให้ขึ้น HTML ก่อนเริ่มบันทึก";
             return;
         }
         CancelAutoStart();
         var hwnd = new WindowInteropHelper(this).Handle;
-        var recorder = new ActionRecorder(_screen, hwnd, _screen.PointScale);
+        var recorder = new ActionRecorder(_browser.Current, browser.Session, hwnd, Native.GetDpiForSystem() / 96.0);
         recorder.Changed += n => _vm.RecordedCount = n;
         _recorder = recorder;
         _recordingTab = tab;
         _vm.RecordedCount = 0;
         _vm.IsRecording = true;
         RegisterEscape();
-        recorder.Start(_input.CursorPosition);
+        recorder.Start();
         _vm.Status = "กำลังบันทึก — ในเกม: คลิก NPC → กด 1 จนจบ → คลิกพื้นที่ว่างปิดเควส แล้วกด F8";
     }
 
@@ -481,7 +410,6 @@ public partial class MainWindow : Window
         _recorder?.Dispose();
         _recorder = null;
         _recordingTab = null;
-        _snapshotFolder = null;
         _vm.IsRecording = false;
         UnregisterEscape();
         _vm.Status = "ยกเลิกการบันทึกแล้ว";
@@ -490,14 +418,12 @@ public partial class MainWindow : Window
     /// <summary>Stops recording, analyses the round, and replaces the tab's steps (only if that worked).</summary>
     private async void StopRecording()
     {
-        if (_recorder is not { } recorder || _recordingTab is not { } tab || _screen is null) return;
+        if (_recorder is not { } recorder || _recordingTab is not { } tab) return;
         _recorder = null;
         _recordingTab = null;
         _vm.IsRecording = false;
         UnregisterEscape();
 
-        string? snapshotFolder = _snapshotFolder;
-        _snapshotFolder = null;
         if (recorder.Count == 0)
         {
             recorder.Dispose();
@@ -510,14 +436,7 @@ public partial class MainWindow : Window
         List<QuestStep> steps;
         try
         {
-            var actions = await recorder.FinishAsync();
-            if (snapshotFolder is not null)
-            {
-                // Developer snapshot: save it, leave the tab's steps alone.
-                SaveBaseline(snapshotFolder, actions);
-                return;
-            }
-            steps = RecordingAnalyzer.MakeSteps(actions, _screen.PointScale);
+            steps = RecordingAnalyzer.MakeBrowserSteps(recorder.Finish());
         }
         catch (Exception ex)
         {
@@ -533,7 +452,7 @@ public partial class MainWindow : Window
         if (steps.Count == 0)
         {
             if (!_vm.Status.StartsWith("วิเคราะห์ไม่สำเร็จ"))
-                _vm.Status = "วิเคราะห์ไม่ได้ขั้นตอน — กด “บันทึกการเล่น” แล้วลองอีกครั้ง (ขั้นตอนเดิมยังอยู่)";
+                _vm.Status = "อ่านบทสนทนาที่บันทึกจาก HTML ไม่ครบ — รอให้ปุ่ม [1] ในแต่ละหน้าขึ้นก่อนกด แล้วลองบันทึกใหม่";
             return;
         }
 
@@ -580,45 +499,16 @@ public partial class MainWindow : Window
 
     // ------------------------------------------------------------------ tests
 
-    private async void TestNpc_Click(object sender, RoutedEventArgs e)
+    private void TestHtml_Click(object sender, RoutedEventArgs e)
     {
-        if (_screen is null) return;
-        var step = _vm.Config?.Steps.FirstOrDefault(s => s.Kind == StepKind.ClickNPC) ?? QuestStep.NpcStep();
-        _vm.Status = $"กำลังหา {string.Join(" / ", step.NpcNames)}...";
-        try
+        var page = _browser.Current();
+        _vm.HtmlResult = page is { Active: true } ? string.Join(Environment.NewLine, page.Lines) : "";
+        _vm.Status = page switch
         {
-            var screens = await _screen.ReadAllDisplaysAsync(CancellationToken.None);
-            var hit = TextMatching.FindNpc(step.NpcNames, screens, prefer: null);
-            if (hit is null)
-            {
-                _vm.OcrResult = string.Join(Environment.NewLine, screens.SelectMany(s => s.Hits).Select(h => h.Text));
-                _vm.Status = "ไม่เจอ NPC บนจอ (ดูข้อความที่อ่านได้ด้านล่าง)";
-                return;
-            }
-            var p = new ScreenPoint(hit.Center.X, hit.Center.Y + step.NpcOffsetY * _screen.PointScale);
-            Native.SetCursorPos((int)p.X, (int)p.Y);
-            _vm.Status = $"เจอ “{hit.Text}” — เลื่อนเมาส์ไปจุดที่จะคลิกแล้ว (ยังไม่คลิก)";
-        }
-        catch (Exception ex)
-        {
-            _vm.Status = "อ่านจอไม่สำเร็จ: " + ex.Message;
-        }
-    }
-
-    private async void TestOcr_Click(object sender, RoutedEventArgs e)
-    {
-        if (_screen is null) return;
-        _vm.Status = "กำลังอ่านข้อความบนจอ...";
-        try
-        {
-            var hits = await _screen.ReadScreenAsync(_input.CursorPosition, CancellationToken.None);
-            _vm.OcrResult = string.Join(Environment.NewLine, hits.Select(h => h.Text));
-            _vm.Status = $"อ่านได้ {hits.Count} บรรทัด (OCR: {_screen.LanguageName})";
-        }
-        catch (Exception ex)
-        {
-            _vm.Status = "อ่านจอไม่สำเร็จ: " + ex.Message;
-        }
+            { Active: true, Open: true } => $"เชื่อมแล้ว — อ่านบทสนทนาจาก HTML ได้ {page.Lines.Length} บรรทัด",
+            { Active: true } => "เชื่อม HTML แล้ว — เปิดบทสนทนากับ NPC เพื่อทดสอบ",
+            _ => "ยังไม่เชื่อม HTML — กดไอคอนส่วนขยายในแท็บเกม",
+        };
     }
 
     // ------------------------------------------------------------------ saving & updates
