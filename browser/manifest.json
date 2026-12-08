@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Trickster Quest Sender",
+  "version": "2.0.0",
+  "description": "Shares the active NPC dialog with Trickster Quest Sender.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxAGAoMNXIVOaT9mtQQ/xIHIUMzzIWXr8GAVZxLO6aWIrpmcYpK8WOYxd4SUCZTmWXkcm3RpanrQlOGywEJbqKoxdCBChTErx5cwit1fxO8k0dy7wrFyeIytAvxvteFx8DKZf9Kv8Sxb6aLqYfl3ISPFbZrJ504C/ac0NhMUT6U8Xbc+ZCCmctiT/7SevVEey543cCmq9aQtcp9oEuVq2dNWDqEHvK/1uqpuaRC+bbcnlcQVysFzRTRaWQKQaXtXD7mG5VL40GqKH4QAggxHIpvYVNmw2HwFHZJkPEDWaf4AUp38WBYfqcGNNF29sHMYLM5vEi5YwboLtgGfUv5VZLwIDAQAB",
+  "permissions": ["activeTab", "scripting"],
+  "host_permissions": ["http://127.0.0.1:47651/*"],
+  "action": {
+    "default_title": "Trickster Quest Sender: เชื่อมแท็บเกมกับแอป"
+  },
+  "background": {
+    "service_worker": "background.js"
+  }
+}

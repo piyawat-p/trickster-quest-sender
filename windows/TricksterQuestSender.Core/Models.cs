@@ -183,6 +183,29 @@ public sealed class QuestConfig : ObservableObject
         },
     };
 
+    public static QuestConfig CreateThirdFloor() => new()
+    {
+        Loops = 10, Unlimited = true, JitterMs = 150, StartDelayMs = 300, StopIfMouseMoved = true,
+        Steps =
+        {
+            new()
+            {
+                Kind = StepKind.ClickNPC, Name = "หาแล้วคลิก NPC", Text = QuestStep.DefaultNpcNames,
+                NpcOffsetY = -35, TimeoutMs = 500, DelayAfterMs = 0,
+            },
+            new()
+            {
+                Kind = StepKind.DialogUntilEnd, Name = "กด 1 จนจบบทสนทนา", Key = "1",
+                TimeoutMs = 500, RetryMs = 750, MaxPresses = 20, DelayAfterMs = 0,
+            },
+            new()
+            {
+                Kind = StepKind.ClickPoint, Name = "หาแล้วคลิก NPC", Text = QuestStep.DefaultNpcNames,
+                X = 655, Y = -485, TimeoutMs = 500, DelayAfterMs = 0,
+            },
+        },
+    };
+
     public QuestConfig Copy()
     {
         var copy = (QuestConfig)MemberwiseClone();

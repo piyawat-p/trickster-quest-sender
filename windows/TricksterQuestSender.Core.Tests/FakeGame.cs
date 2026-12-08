@@ -47,6 +47,7 @@ public sealed class FakeGame : IInputDriver, IScreenReader
 
     public int Page { get; private set; } = -1; // -1 = closed
     public int KeyPresses { get; private set; }
+    public int OcrCalls { get; private set; }
     public List<string> PressedOn { get; } = new();
     public List<ScreenPoint> Clicks { get; } = new();
     public int CompletedTurnIns { get; private set; }
@@ -55,9 +56,19 @@ public sealed class FakeGame : IInputDriver, IScreenReader
     public bool GarbleOcr { get; set; }
     /// <summary>Screen reads (0-based, counted while the dialog is open) where OCR misses the "[1]" line.</summary>
     public Func<int, bool>? OcrMissesOption { get; set; }
+    public Func<int, string, string>? ReadOptionText { get; set; }
     /// <summary>Pages whose "[1]" line OCR can never read (the dialog is still drawn).</summary>
     public HashSet<int> UnreadableOptionPages { get; } = new();
     private int _openReads;
+    private readonly Guid _browserSession = Guid.NewGuid();
+
+    public BrowserDialog ReadBrowserDialog()
+    {
+        Tick();
+        var option = Page >= 0 ? _pages[Page] : "";
+        return new BrowserDialog(_browserSession, Active: true, Focused: true, Open: Page >= 0, option, option,
+            Page >= 0 ? new[] { option, BodyText?.Invoke(Page) ?? "" } : Array.Empty<string>());
+    }
 
     /// <summary>Dialog text above the options, per page (default: "ข้อความบทสนทนาหน้า N").</summary>
     public Func<int, string>? BodyText { get; set; }
@@ -139,6 +150,7 @@ public sealed class FakeGame : IInputDriver, IScreenReader
 
     private IReadOnlyList<TextHit> Read()
     {
+        OcrCalls++;
         Tick();
         var hits = new List<TextHit>
         {
@@ -150,9 +162,10 @@ public sealed class FakeGame : IInputDriver, IScreenReader
             hits.Add(new TextHit("Rookie G", new ScreenRect(1000, 100, 120, 20))); // dialog title
             hits.Add(new TextHit(BodyText?.Invoke(Page) ?? "ข้อความบทสนทนาหน้า " + Page, new ScreenRect(1000, 140, 300, 20)));
             bool missed = UnreadableOptionPages.Contains(Page) || (OcrMissesOption?.Invoke(_openReads) ?? false);
-            _openReads++;
             if (!missed)
-                hits.Add(new TextHit(GarbleOcr ? "[1] ฑฒณ?? ญญ" : _pages[Page], new ScreenRect(1010, 220, 300, 20)));
+                hits.Add(new TextHit(ReadOptionText?.Invoke(_openReads, _pages[Page])
+                    ?? (GarbleOcr ? "[1] ฑฒณ?? ญญ" : _pages[Page]), new ScreenRect(1010, 220, 300, 20)));
+            _openReads++;
         }
         return hits;
     }

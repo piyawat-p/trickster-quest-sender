@@ -283,6 +283,12 @@
             <DockPanel Grid.Row="2" Margin="0,6,0,0">
                 <Button Content="+ เพิ่มขั้นตอน" Click="AddStep_Click"/>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button Content="📸 เก็บภาพตั้งต้น" Margin="0,0,6,0" Click="CaptureBaseline_Click"
+                            Visibility="{Binding IsDevMode, Converter={StaticResource BoolVis}}"
+                            ToolTip="โหมดนักพัฒนา: เล่น 1 รอบ แอปเก็บภาพทุกหน้าเป็นภาพตั้งต้น (ไม่แตะขั้นตอนของแท็บ)"/>
+                    <Button Content="📁" Margin="0,0,6,0" Click="OpenBaselines_Click"
+                            Visibility="{Binding IsDevMode, Converter={StaticResource BoolVis}}"
+                            ToolTip="เปิดโฟลเดอร์ภาพตั้งต้นของเครื่องนี้"/>
                     <Button Content="ทดสอบหา NPC" Margin="0,0,6,0" Click="TestNpc_Click"/>
                     <Button Content="ทดสอบอ่านจอ" Click="TestOcr_Click" ToolTip="ทดสอบอ่านข้อความบนจอ"/>
                 </StackPanel>

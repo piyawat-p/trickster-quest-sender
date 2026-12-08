@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.IO;
 using System.Media;
 using System.Windows;
 using System.Windows.Controls;
@@ -12,6 +14,7 @@ public partial class MainWindow : Window
 {
     private readonly MainViewModel _vm = new();
     private readonly WindowsInput _input = new();
+    private readonly BrowserDialogReader _browser = new();
     private readonly Updater _updater = new();
     private readonly DispatcherTimer _saveTimer;
     private readonly Stack<(Preset Tab, int Index)> _closedTabs = new();
@@ -44,11 +47,11 @@ public partial class MainWindow : Window
         Title = $"Trickster Quest Sender v{AppVersion}";
         VersionText.Text = $"v{AppVersion}";
 
-        var state = Storage.Load();
+        var state = Storage.Load(out bool needsSave);
         foreach (var tab in state.Tabs) _vm.Tabs.Add(tab);
         _vm.AlwaysOnTop = state.AlwaysOnTop;
         _vm.ActiveTab = _vm.Tabs.FirstOrDefault(t => t.Id == state.ActiveTabId) ?? _vm.Tabs[0];
-        _lastSaved = Storage.Serialize(_vm.ToState());
+        _lastSaved = needsSave ? "" : Storage.Serialize(_vm.ToState());
 
         try
         {
@@ -71,6 +74,7 @@ public partial class MainWindow : Window
         Closing += (_, _) =>
         {
             _runCts?.Cancel();
+            _browser.Dispose();
             _recorder?.Dispose();
             SaveIfChanged();
             _hotkeys?.Dispose();
@@ -162,7 +166,7 @@ public partial class MainWindow : Window
         StartButton.Content = "หยุด (Esc / F8)";
         RegisterEscape();
 
-        var engine = new QuestEngine(_input, _screen);
+        var engine = new QuestEngine(_input, _screen, baselines: AllBaselines(), readBrowser: _browser.Current);
         engine.StatusChanged += s => Dispatcher.InvokeAsync(() => _vm.Status = s);
         engine.CompletedChanged += n => Dispatcher.InvokeAsync(() => _vm.Completed = n);
 
@@ -331,6 +335,12 @@ public partial class MainWindow : Window
         if (!ctrl) return;
 
         if (e.Key == Key.R && shift) { StartRecording(); e.Handled = true; }
+        else if (e.Key == Key.D && shift)
+        {
+            _vm.IsDevMode = !_vm.IsDevMode;
+            _vm.Status = _vm.IsDevMode ? "โหมดนักพัฒนา: เปิด (Ctrl+Shift+D เพื่อปิด)" : "โหมดนักพัฒนา: ปิด";
+            e.Handled = true;
+        }
         else if (e.Key == Key.T && shift) { ReopenClosedTab(); e.Handled = true; }
         else if (e.Key == Key.T) { AddTab(); e.Handled = true; }
         else if (e.Key == Key.W && _vm.ActiveTab is { } active) { CloseTab(active); e.Handled = true; }
@@ -398,6 +408,53 @@ public partial class MainWindow : Window
     private void StopRecording_Click(object sender, RoutedEventArgs e) => StopRecording();
     private void CancelRecording_Click(object sender, RoutedEventArgs e) => CancelRecording();
 
+    // ------------------------------------------------------------------ starting snapshots (developer)
+
+    private static readonly string SnapshotRoot = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "TricksterQuestSender", "baselines");
+
+    /// <summary>Built-in snapshots + ones captured on this machine (newest captures are tried like the rest).</summary>
+    private static IReadOnlyList<BaselineSet> AllBaselines() =>
+        Baselines.BuiltIn.Concat(Baselines.LoadFolder(SnapshotRoot)).ToList();
+
+    private string? _snapshotFolder;
+
+    private void CaptureBaseline_Click(object sender, RoutedEventArgs e)
+    {
+        _snapshotFolder = Path.Combine(SnapshotRoot, DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+        StartRecording();
+        if (_recorder is { } r)
+        {
+            r.SnapshotFolder = _snapshotFolder;
+            _vm.Status = "📸 เก็บภาพตั้งต้น — ซูมเบราว์เซอร์ 100% → คลิก NPC → กด 1 จนจบ → คลิกที่ว่างปิดเควส → F8";
+        }
+        else _snapshotFolder = null;
+    }
+
+    private void OpenBaselines_Click(object sender, RoutedEventArgs e)
+    {
+        Directory.CreateDirectory(SnapshotRoot);
+        Process.Start(new ProcessStartInfo("explorer.exe", $"\"{SnapshotRoot}\"") { UseShellExecute = true });
+    }
+
+    /// <summary>Writes baseline.json next to the page pictures and opens the folder.</summary>
+    private void SaveBaseline(string folder, IReadOnlyList<RecordedAction> actions)
+    {
+        var bounds = WindowsScreenReader.MonitorAt(_input.CursorPosition);
+        var set = Baselines.FromRecording(actions, $"{bounds.Width}x{bounds.Height}", _screen!.PointScale,
+                                          AppVersion, DateTime.Now);
+        if (set.Pages.Count == 0)
+        {
+            _vm.Status = "เก็บภาพตั้งต้นไม่ได้: ไม่เจอหน้าบทสนทนาที่มี [1] ระหว่างบันทึก";
+            return;
+        }
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "baseline.json"), Baselines.Serialize(new BaselineFile { Sets = { set } }));
+        _vm.Status = $"📸 เก็บภาพตั้งต้นแล้ว {set.Pages.Count} หน้า (ชั้น {set.Floor}) — เครื่องนี้ใช้ทันที · ส่งโฟลเดอร์นี้ให้ผู้พัฒนาเพื่อฝังในแอป";
+        try { Process.Start(new ProcessStartInfo("explorer.exe", $"\"{folder}\"") { UseShellExecute = true }); }
+        catch { }
+    }
+
     private void StartRecording()
     {
         if (!_vm.IsIdle || _vm.ActiveTab is not { } tab) return;
@@ -424,6 +481,7 @@ public partial class MainWindow : Window
         _recorder?.Dispose();
         _recorder = null;
         _recordingTab = null;
+        _snapshotFolder = null;
         _vm.IsRecording = false;
         UnregisterEscape();
         _vm.Status = "ยกเลิกการบันทึกแล้ว";
@@ -438,6 +496,8 @@ public partial class MainWindow : Window
         _vm.IsRecording = false;
         UnregisterEscape();
 
+        string? snapshotFolder = _snapshotFolder;
+        _snapshotFolder = null;
         if (recorder.Count == 0)
         {
             recorder.Dispose();
@@ -451,6 +511,12 @@ public partial class MainWindow : Window
         try
         {
             var actions = await recorder.FinishAsync();
+            if (snapshotFolder is not null)
+            {
+                // Developer snapshot: save it, leave the tab's steps alone.
+                SaveBaseline(snapshotFolder, actions);
+                return;
+            }
             steps = RecordingAnalyzer.MakeSteps(actions, _screen.PointScale);
         }
         catch (Exception ex)

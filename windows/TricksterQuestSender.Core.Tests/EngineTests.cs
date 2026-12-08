@@ -26,6 +26,31 @@ public class EngineTests
     }
 
     [Fact]
+    public void Third_floor_preset_uses_the_supplied_steps_and_timing()
+    {
+        var cfg = QuestConfig.CreateThirdFloor();
+        Assert.True(cfg.Unlimited);
+        Assert.True(cfg.StopIfMouseMoved);
+        Assert.Equal(10, cfg.Loops);
+        Assert.Equal(150, cfg.JitterMs);
+        Assert.Equal(300, cfg.StartDelayMs);
+        Assert.Equal(new[] { StepKind.ClickNPC, StepKind.DialogUntilEnd, StepKind.ClickPoint }, cfg.Steps.Select(s => s.Kind));
+        Assert.All(cfg.Steps, step =>
+        {
+            Assert.True(step.Enabled);
+            Assert.Equal(0, step.DelayAfterMs);
+        });
+        Assert.Equal(new[] { "Rookie G", "Part-Timer G" }, cfg.Steps[0].NpcNames);
+        Assert.Equal(-35, cfg.Steps[0].NpcOffsetY);
+        Assert.Equal(500, cfg.Steps[0].TimeoutMs);
+        Assert.Equal(500, cfg.Steps[1].TimeoutMs);
+        Assert.Equal(750, cfg.Steps[1].RetryMs);
+        Assert.Equal(20, cfg.Steps[1].MaxPresses);
+        Assert.Empty(cfg.Steps[1].EndText);
+        Assert.Equal(new ScreenPoint(655, -485), cfg.Steps[2].Point);
+    }
+
+    [Fact]
     public async Task One_round_presses_each_page_exactly_once()
     {
         var game = new FakeGame();
@@ -40,6 +65,41 @@ public class EngineTests
     }
 
     [Fact]
+    public async Task One_bad_ocr_read_does_not_stop_a_recorded_round()
+    {
+        var game = new FakeGame
+        {
+            ReadOptionText = (read, text) => read == 0 ? "[1] ???" : text,
+        };
+        var (engine, _) = Make(game);
+
+        var result = await engine.RunAsync(MainFlow(1, string.Join("\n", FakeGame.RookiePages)),
+            new ScreenPoint(10, 10), CancellationToken.None);
+
+        Assert.Equal(1, result.Completed);
+        Assert.Equal(FakeGame.RookiePages, game.PressedOn);
+    }
+
+    [Fact]
+    public async Task First_press_confirms_the_page_within_one_fast_poll()
+    {
+        var game = new FakeGame();
+        var (engine, clock) = Make(game);
+        var cfg = MainFlow(1);
+        var pressTimes = new List<DateTime>();
+        engine.StatusChanged += status =>
+        {
+            if (status.Contains("กด 1 —")) pressTimes.Add(clock.Now);
+        };
+        var start = clock.Now;
+
+        await engine.RunAsync(cfg, new ScreenPoint(10, 10), CancellationToken.None);
+
+        Assert.Equal(FakeGame.RookiePages, game.PressedOn);
+        Assert.Equal(60, (pressTimes[0] - start).TotalMilliseconds - cfg.StartDelayMs - cfg.Steps[0].DelayAfterMs);
+    }
+
+    [Fact]
     public async Task Slow_server_does_not_make_it_skip_pages()
     {
         var game = new FakeGame { LagReads = 6 };
@@ -50,6 +110,50 @@ public class EngineTests
         Assert.Equal(3, result.Completed);
         Assert.Equal(3, game.CompletedTurnIns);
         Assert.Equal(FakeGame.RookiePages.Length * 3, game.PressedOn.Count);
+    }
+
+    [Fact]
+    public async Task Browser_dialog_drives_multiple_rounds_with_one_npc_ocr_read()
+    {
+        var game = new FakeGame { LagReads = 6, GarbleOcr = true };
+        var engine = new QuestEngine(game, game, new FakeClock(), new Random(1), readBrowser: game.ReadBrowserDialog);
+
+        var result = await engine.RunAsync(MainFlow(3), new ScreenPoint(10, 10), CancellationToken.None);
+
+        Assert.Equal(3, result.Completed);
+        Assert.Equal(3, game.CompletedTurnIns);
+        Assert.Equal(Enumerable.Range(0, 3).SelectMany(_ => FakeGame.RookiePages), game.PressedOn);
+        Assert.Equal(1, game.OcrCalls);
+    }
+
+    [Fact]
+    public async Task Browser_dialog_does_not_press_again_when_html_does_not_change()
+    {
+        var game = new FakeGame();
+        game.DropPresses.Add(0);
+        var engine = new QuestEngine(game, game, new FakeClock(), readBrowser: game.ReadBrowserDialog);
+
+        var result = await engine.RunAsync(MainFlow(3), new ScreenPoint(10, 10), CancellationToken.None);
+
+        Assert.Equal(0, result.Completed);
+        Assert.Single(game.PressedOn);
+        Assert.Contains("หน้า HTML ยังไม่เปลี่ยน", result.Message);
+        Assert.Equal(1, game.OcrCalls);
+    }
+
+    [Fact]
+    public async Task Losing_the_paired_tab_stops_without_using_ocr()
+    {
+        var game = new FakeGame();
+        var engine = new QuestEngine(game, game, new FakeClock(),
+            readBrowser: () => game.KeyPresses == 0 ? game.ReadBrowserDialog() : null);
+
+        var result = await engine.RunAsync(MainFlow(3), new ScreenPoint(10, 10), CancellationToken.None);
+
+        Assert.Equal(0, result.Completed);
+        Assert.Single(game.PressedOn);
+        Assert.Contains("ขาดการเชื่อมต่อ", result.Message);
+        Assert.Equal(1, game.OcrCalls);
     }
 
     [Fact]

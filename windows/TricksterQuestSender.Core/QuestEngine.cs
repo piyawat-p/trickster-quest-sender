@@ -12,18 +12,29 @@ public sealed class QuestEngine
     private readonly IScreenReader _screen;
     private readonly IClock _clock;
     private readonly Random _random;
+    private readonly Func<BrowserDialog?>? _readBrowser;
+    private Guid? _browserSession;
+    private string? _lastBrowserPage;
+    private bool _lastDialogUsedBrowser;
     /// <summary>Where the dialog was last seen; reading just this area is much faster.</summary>
     private ScreenRect? _dialogRegion;
     /// <summary>The last dialog page pressed: where its "[1]" line was and how it looked.</summary>
     private ScreenRect? _lastOptionRect;
     private byte[]? _lastDialogLook;
 
-    public QuestEngine(IInputDriver input, IScreenReader screen, IClock? clock = null, Random? random = null)
+    /// <summary>Starting snapshots ("ภาพตั้งต้น") for tabs that have no recording of their own.</summary>
+    private readonly IReadOnlyList<BaselineSet> _baselines;
+    private bool _baselineWarned;
+
+    public QuestEngine(IInputDriver input, IScreenReader screen, IClock? clock = null, Random? random = null,
+                       IReadOnlyList<BaselineSet>? baselines = null, Func<BrowserDialog?>? readBrowser = null)
     {
+        _baselines = baselines ?? Baselines.BuiltIn;
         _input = input;
         _screen = screen;
         _clock = clock ?? new SystemClock();
         _random = random ?? new Random();
+        _readBrowser = readBrowser;
     }
 
     public event Action<string>? StatusChanged;
@@ -42,6 +53,9 @@ public sealed class QuestEngine
         _dialogRegion = null;
         _lastOptionRect = null;
         _lastDialogLook = null;
+        _browserSession = _readBrowser?.Invoke() is { Active: true } browser ? browser.Session : null;
+        _lastBrowserPage = null;
+        _lastDialogUsedBrowser = false;
         CompletedCount = 0;
         CurrentLoop = 0;
         double scale = _screen.PointScale;
@@ -52,6 +66,7 @@ public sealed class QuestEngine
             await _clock.Delay(config.StartDelayMs, ct);
 
             ScreenPoint? lastClick = null, lastNpc = null;
+            Guid? lastNpcStep = null;
             var anchor = startMouse; // which display to read
             int loop = 0, noDialogStreak = 0;
             bool afterDialog = false; // the previous step finished a dialog → a click now should close it
@@ -80,7 +95,8 @@ public sealed class QuestEngine
                             var names = step.NpcNames;
                             // Once found, don't wait long: NPCs stand still.
                             int timeout = lastNpc is null ? step.TimeoutMs : Math.Min(step.TimeoutMs, 800);
-                            var hit = await WaitForNpcAsync(names, timeout, lastNpc, ct);
+                            var hit = _browserSession is not null && lastNpcStep == step.Id && noDialogStreak == 0
+                                ? null : await WaitForNpcAsync(names, timeout, lastNpc, ct);
                             // If the label is hidden (e.g. behind the dialog), reuse the last spot.
                             ScreenPoint? labelCenter = hit?.Center ?? lastNpc;
                             if (labelCenter is not { } c)
@@ -91,13 +107,17 @@ public sealed class QuestEngine
                             await _input.ClickAsync(p, ct);
                             lastClick = p;
                             lastNpc = c;
+                            lastNpcStep = step.Id;
                             anchor = p;
                             break;
                         }
 
                         case StepKind.DialogUntilEnd:
                         {
-                            var r = await RunDialogAsync(step, label, anchor, ct);
+                            _lastDialogUsedBrowser = _browserSession is not null && step.Key == "1";
+                            var r = _lastDialogUsedBrowser
+                                ? await RunBrowserDialogAsync(step, label, ct)
+                                : await RunDialogAsync(step, label, anchor, ct);
                             string done = $"ส่งสำเร็จ {CompletedCount} รอบ";
                             switch (r.Kind)
                             {
@@ -125,6 +145,8 @@ public sealed class QuestEngine
                                     return Stop($"หยุด: ข้อความเปลี่ยนเป็น “{r.Text}” ซึ่งไม่เคยเจอตอนบันทึก ({done})");
                                 case DialogOutcomeKind.ClosedBeforeEnd:
                                     return Stop($"หยุด: บทสนทนาปิดก่อนถึงหน้าสุดท้าย ({done})");
+                                case DialogOutcomeKind.BrowserStuck:
+                                    return Stop($"หยุด: หน้า HTML ยังไม่เปลี่ยนหรือปุ่ม [1] ยังไม่พร้อม ({done})");
                             }
                             break;
                         }
@@ -196,16 +218,98 @@ public sealed class QuestEngine
         {
             return Stop("หยุดแล้ว");
         }
+        catch (BrowserDisconnectedException)
+        {
+            return Stop($"หยุด: ขาดการเชื่อมต่อกับแท็บเกม (ส่งสำเร็จ {CompletedCount} รอบ)");
+        }
     }
 
     // ---------------------------------------------------------------- dialog
 
     public enum DialogOutcomeKind
     {
-        Finished, NeverOpened, MissingRequired, StopTextSeen, TooManyPresses, UnknownPage, ClosedBeforeEnd,
+        Finished, NeverOpened, MissingRequired, StopTextSeen, TooManyPresses, UnknownPage, ClosedBeforeEnd, BrowserStuck,
     }
 
     private readonly record struct DialogOutcome(DialogOutcomeKind Kind, string Text = "");
+
+    private sealed class BrowserDisconnectedException : Exception { }
+
+    private BrowserDialog ReadBrowserDialog() =>
+        _readBrowser?.Invoke() is { Active: true } snapshot && snapshot.Session == _browserSession
+            ? snapshot : throw new BrowserDisconnectedException();
+
+    private async Task<DialogOutcome> RunBrowserDialogAsync(QuestStep step, string label, CancellationToken ct)
+    {
+        var required = TextMatching.Alternatives(step.Text);
+        var stops = TextMatching.Alternatives(step.StopText);
+        var ends = TextMatching.Alternatives(step.EndText);
+        var known = step.KnownPages;
+        bool hasEnd = ends.Count > 0 || known.Count > 0 || step.Floor > 0;
+        bool sawRequired = required.Count == 0;
+        bool sawFloor = step.Floor <= 0;
+        int presses = 0;
+        string? candidate = null;
+        DateTime? closedSince = null;
+        var deadline = _clock.Now.AddMilliseconds(step.TimeoutMs);
+
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var page = ReadBrowserDialog();
+            var hits = page.Lines.Select(text => new TextHit(text, default)).ToArray();
+            if (required.Any(text => TextMatching.FindFuzzy(text, hits) is not null)) sawRequired = true;
+            if (TextMatching.HasFloorItem(hits, step.Floor, bracketed: false)) sawFloor = true;
+            if (stops.Any(text => TextMatching.FindFuzzy(text, hits) is not null))
+                return new(DialogOutcomeKind.StopTextSeen);
+
+            var success = sawRequired && sawFloor ? DialogOutcomeKind.Finished : DialogOutcomeKind.MissingRequired;
+            if (!page.Open && presses > 0)
+            {
+                closedSince ??= _clock.Now;
+                if ((_clock.Now - closedSince.Value).TotalMilliseconds >= 300)
+                {
+                    _lastBrowserPage = null;
+                    return new(hasEnd ? DialogOutcomeKind.ClosedBeforeEnd : success);
+                }
+            }
+            else
+            {
+                closedSince = null;
+            }
+
+            if (page.Focused && page.Open && page.Option.Length > 0 && page.Signature != _lastBrowserPage)
+            {
+                if (candidate == page.Signature)
+                {
+                    int index = known.ToList().FindIndex(text => TextMatching.SameLine(text, page.Option));
+                    bool endByText = ends.Any(text => TextMatching.SameLine(text, page.Option));
+                    if (known.Count > 0 && index < 0 && step.Floor <= 0 && !endByText)
+                        return new(DialogOutcomeKind.UnknownPage, page.Option);
+                    if (presses >= step.MaxPresses) return new(DialogOutcomeKind.TooManyPresses);
+                    bool isEnd = endByText || (index >= 0 && index == known.Count - 1)
+                        || TextMatching.HasFloorItem(hits, step.Floor, bracketed: true);
+                    Status($"{label}: กด 1 — {page.Option} (HTML)");
+                    await _input.PressKeyAsync("1", ct);
+                    _lastBrowserPage = page.Signature;
+                    presses++;
+                    candidate = null;
+                    if (isEnd)
+                    {
+                        await _clock.Delay(Math.Min(step.RetryMs, 1000), ct);
+                        return new(success);
+                    }
+                    deadline = _clock.Now.AddMilliseconds(Math.Max(step.RetryMs, 1000));
+                }
+                else candidate = page.Signature;
+            }
+            else candidate = null;
+
+            if (_clock.Now >= deadline)
+                return new(presses == 0 && !page.Open ? DialogOutcomeKind.NeverOpened : DialogOutcomeKind.BrowserStuck);
+            await _clock.Delay(50, ct);
+        }
+    }
 
     /// <summary>
     /// Press the option key once per new dialog page until the round ends.
@@ -227,17 +331,20 @@ public sealed class QuestEngine
         var stopAlts = TextMatching.Alternatives(step.StopText);
         var endAlts = TextMatching.Alternatives(step.EndText);
         int floor = step.Floor;
-        var known = step.KnownPages;
+        IReadOnlyList<string> known = step.KnownPages;
         // Images for this run: start as recorded; a page recognised only by text gets its current
         // look here (this run only; the tab's recording is never changed).
         var images = step.KnownPageHashes.ToArray();
         bool useRecordedImages = images.Any(h => h is not null);
+        // No recording in this tab → pick a matching starting snapshot when the first page shows up.
+        bool baselinePending = !useRecordedImages && known.Count == 0 && _baselines.Count > 0;
+        bool fromBaseline = false;
         bool hasEndRule = endAlts.Count > 0 || known.Count > 0 || floor > 0;
         double scale = _screen.PointScale;
 
         bool sawRequired = requiredAlts.Count == 0;
         bool floorSeen = floor <= 0;
-        int presses = 0, missing = 0, candidateReads = 0, repressesHere = 0;
+        int presses = 0, missing = 0, unknownReads = 0, repressesHere = 0;
         string? lastKey = null, candidateKey = null;
         byte[]? lastLook = null, candidateLook = null;
         DateTime lastPressAt = DateTime.MinValue;
@@ -245,15 +352,20 @@ public sealed class QuestEngine
         ScreenRect? lastOptionRect = null;
         DateTime openDeadline = _clock.Now.AddMilliseconds(step.TimeoutMs);
 
+        Task WaitForNextRead(DateTime nextRead) =>
+            _clock.Delay(Math.Clamp((int)Math.Ceiling((nextRead - _clock.Now).TotalMilliseconds), 0, 60), ct);
+
         while (true)
         {
             ct.ThrowIfCancellationRequested();
+            var nextRead = _clock.Now.AddMilliseconds(60);
             ScreenFrame? frame = _dialogRegion is { } region ? await _screen.ReadRegionFrameAsync(region, ct) : null;
+            bool readRegion = frame is not null;
             frame ??= await _screen.ReadScreenFrameAsync(near, ct);
             var option = TextMatching.FindDialogOption(step.Key, frame.Hits);
 
             // Not in the usual spot: check the whole screen before deciding the dialog is gone.
-            if (option is null && _dialogRegion is not null && (missing >= 1 || presses == 0))
+            if (option is null && readRegion && (missing >= 1 || presses == 0))
             {
                 frame = await _screen.ReadScreenFrameAsync(near, ct);
                 option = TextMatching.FindDialogOption(step.Key, frame.Hits);
@@ -264,7 +376,7 @@ public sealed class QuestEngine
             // the dialog was: if it still looks like the page we were on (or like a recorded page),
             // the dialog is open — carry on as if "[1]" had been read at its last position.
             bool readByLook = false;
-            if (option is null && presses > 0 && lastOptionRect is { } lastRect && frame.Image is { } img)
+            if (option is null && lastOptionRect is { } lastRect && frame.Image is { } img)
             {
                 var lookHere = img.Fingerprint(ImageFingerprint.PageRect(lastRect, scale));
                 if (lookHere is not null && LooksLikeDialog(lookHere, lastLook, images))
@@ -282,6 +394,9 @@ public sealed class QuestEngine
 
             if (option is null)
             {
+                candidateKey = null;
+                candidateLook = null;
+                unknownReads = 0;
                 if (presses == 0)
                 {
                     if (_clock.Now > openDeadline) return new(DialogOutcomeKind.NeverOpened);
@@ -298,8 +413,7 @@ public sealed class QuestEngine
                         return new(hasEndRule ? DialogOutcomeKind.ClosedBeforeEnd : success);
                     Status($"{label}: อ่าน [{step.Key}] ไม่เจอ รอดูอีกครั้ง...");
                 }
-                // Keep the page we were confirming: a missed read is not a page change.
-                await _clock.Delay(120, ct);
+                await WaitForNextRead(nextRead);
                 continue;
             }
 
@@ -308,6 +422,24 @@ public sealed class QuestEngine
             lastOptionRect = option.Rect;
             if (!readByLook) _dialogRegion = RegionAroundOption(option.Rect);
             byte[]? look = frame.Image?.Fingerprint(ImageFingerprint.PageRect(option.Rect, scale));
+
+            if (baselinePending && look is not null && presses == 0)
+            {
+                baselinePending = false;
+                if (Baselines.MatchFirstPage(_baselines, look) is { } set)
+                {
+                    images = set.Pages.Select(p => p.HashBytes).ToArray();
+                    known = set.Pages.Select(p => p.Text).ToList();
+                    useRecordedImages = true;
+                    fromBaseline = true;
+                    hasEndRule = true;
+                }
+                else if (!_baselineWarned)
+                {
+                    _baselineWarned = true;
+                    Status($"{label}: หน้าตาไม่ตรงภาพตั้งต้น (ซูมเบราว์เซอร์ 100% หรือยัง?) — ใช้เช็กชั้น/ข้อความแทน");
+                }
+            }
 
             // ---- Which recorded page is this?
             int? pageIndex = null;
@@ -326,22 +458,29 @@ public sealed class QuestEngine
                     how = $"ภาพตรง {Math.Round((1 - scored[0].Distance) * 100)}%";
                 }
             }
-            if (pageIndex is null && known.Count > 0 && !readByLook)
+            if (pageIndex is null && known.Count > 0 && !readByLook && !fromBaseline)
             {
                 int byText = known.ToList().FindIndex(k => TextMatching.SameLine(k, option.Text));
                 if (byText >= 0)
                 {
                     pageIndex = byText;
                     how = "ข้อความ";
-                    if (useRecordedImages && look is not null) images[byText] = look;
                 }
             }
             // Not one of the recorded pages. Without a floor, that means the wording changed → stop.
             // With a floor set, the system check takes over ("recorded OR system check"): keep
             // pressing, judge page changes by look, and end on "[Chaos Integer.{Floor}Byte]".
-            if (pageIndex is null && known.Count > 0 && floor <= 0 && !readByLook)
-                return new(DialogOutcomeKind.UnknownPage, option.Text);
-            if (pageIndex is null && known.Count > 0) how = "ไม่ตรงกับที่บันทึก · ใช้เช็กชั้น";
+            if (pageIndex is null && known.Count > 0 && floor <= 0 && !readByLook && !fromBaseline)
+            {
+                candidateKey = null;
+                candidateLook = null;
+                if (++unknownReads >= 2) return new(DialogOutcomeKind.UnknownPage, option.Text);
+                await WaitForNextRead(nextRead);
+                continue;
+            }
+            unknownReads = 0;
+            if (pageIndex is null && known.Count > 0) how = fromBaseline ? "ไม่ตรงภาพตั้งต้น · ใช้เช็กชั้น" : "ไม่ตรงกับที่บันทึก · ใช้เช็กชั้น";
+            else if (fromBaseline && pageIndex is not null) how += " · ภาพตั้งต้น";
 
             // ---- Is it a new page? (by index, else by look, else by text)
             string? key = null;
@@ -366,16 +505,15 @@ public sealed class QuestEngine
             }
 
             // ---- New page: confirm on two reads in a row first (no acting on a half-drawn page).
-            if (isNewPage)
+            if (isNewPage && !sameAsCandidate)
             {
-                if (sameAsCandidate) candidateReads++;
-                else { candidateKey = key; candidateLook = look; candidateReads = 1; }
-                if (candidateReads < 2)
-                {
-                    await _clock.Delay(120, ct);
-                    continue;
-                }
+                candidateKey = key;
+                candidateLook = look;
+                await WaitForNextRead(nextRead);
+                continue;
             }
+            candidateKey = null;
+            candidateLook = null;
 
             // Same page too long → the press was lost. Wait longer before each extra re-press of the same
             // page (RetryMs, 2×, 3×): a slow server must not turn one page into two presses.
@@ -392,6 +530,8 @@ public sealed class QuestEngine
                 if (readByLook) pageLabel += " · อ่านจากภาพ";
                 Status($"{label}: กด {step.Key} — {pageLabel}{(isNewPage ? "" : " (กดซ้ำ)")}{(isEnd ? " · หน้าสุดท้าย" : "")}");
                 await _input.PressKeyAsync(step.Key, ct);
+                if (isNewPage && useRecordedImages && look is not null && how == "ข้อความ" && pageIndex is { } byText)
+                    images[byText] = look;
                 presses++;
                 repressesHere = isNewPage ? 0 : repressesHere + 1;
                 _lastOptionRect = option.Rect;
@@ -399,8 +539,6 @@ public sealed class QuestEngine
                 lastKey = key;
                 lastLook = look;
                 lastPressAt = _clock.Now;
-                candidateKey = null;
-                candidateLook = null;
 
                 if (isEnd)
                 {
@@ -409,13 +547,19 @@ public sealed class QuestEngine
                     return new(success);
                 }
             }
-            await _clock.Delay(120, ct);
+            await WaitForNextRead(nextRead);
         }
     }
 
     /// <summary>After the close click: is the quest window still there ("[1]" readable, or same picture)?</summary>
     private async Task<bool> DialogStillOpenAsync(ScreenPoint near, CancellationToken ct)
     {
+        if (_lastDialogUsedBrowser)
+        {
+            bool open = ReadBrowserDialog().Open;
+            if (!open) _lastBrowserPage = null;
+            return open;
+        }
         if (_lastOptionRect is not { } rect) return false;
         var frame = await _screen.ReadRegionFrameAsync(RegionAroundOption(rect), ct)
                     ?? await _screen.ReadScreenFrameAsync(near, ct);

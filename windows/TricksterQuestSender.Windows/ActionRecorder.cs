@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.IO;
 using System.Runtime.InteropServices;
 using TricksterQuestSender.Core;
 
@@ -28,6 +29,9 @@ internal sealed class ActionRecorder : IDisposable
     public event Action<int>? Changed;
 
     public int Count => _actions.Count;
+
+    /// <summary>Developer "starting snapshot" capture: also save a PNG of each dialog page here.</summary>
+    public string? SnapshotFolder { get; set; }
 
     public ActionRecorder(WindowsScreenReader screen, IntPtr ownWindow, double scale)
     {
@@ -155,6 +159,26 @@ internal sealed class ActionRecorder : IDisposable
         _ => null,
     };
 
+    /// <summary>Saves the whole screen and the fingerprinted page area, so the snapshot can be checked by eye.</summary>
+    private static void SaveSnapshot(string folder, int index, Bitmap image, ScreenRect area, ScreenRect pageRect)
+    {
+        try
+        {
+            Directory.CreateDirectory(folder);
+            image.Save(Path.Combine(folder, $"{index:00}-full.png"), System.Drawing.Imaging.ImageFormat.Png);
+            double sx = image.Width / area.Width, sy = image.Height / area.Height;
+            var crop = new ScreenRect((pageRect.X - area.X) * sx, (pageRect.Y - area.Y) * sy, pageRect.Width * sx, pageRect.Height * sy)
+                .Intersect(new ScreenRect(0, 0, image.Width, image.Height));
+            if (crop is not { Width: >= 8, Height: >= 8 } c) return;
+            using var part = image.Clone(new Rectangle((int)c.X, (int)c.Y, (int)c.Width, (int)c.Height), image.PixelFormat);
+            part.Save(Path.Combine(folder, $"{index:00}-page.png"), System.Drawing.Imaging.ImageFormat.Png);
+        }
+        catch
+        {
+            // A missing picture only makes the snapshot harder to check by eye; the fingerprint is kept.
+        }
+    }
+
     private bool IsOwnWindow(IntPtr hwnd) =>
         hwnd != IntPtr.Zero && Native.GetAncestor(hwnd, Native.GA_ROOT) == _ownWindow;
 
@@ -167,13 +191,14 @@ internal sealed class ActionRecorder : IDisposable
         lock (_framesLock)
             candidates = _frames.AsEnumerable().Reverse().Select(f => (new Bitmap(f.Image), f.Area)).ToList();
 
-        var analysis = Task.Run(() => AnalyseAsync(kind, key, candidates));
+        int index = _actions.Count + 1;
+        var analysis = Task.Run(() => AnalyseAsync(kind, key, candidates, index));
         _actions.Add(new PendingAction(kind, point, key, analysis));
         Changed?.Invoke(_actions.Count);
     }
 
     private async Task<(IReadOnlyList<TextHit>, byte[]?)> AnalyseAsync(
-        RecordedActionKind kind, string key, List<(Bitmap Image, ScreenRect Area)> candidates)
+        RecordedActionKind kind, string key, List<(Bitmap Image, ScreenRect Area)> candidates, int index)
     {
         try
         {
@@ -187,7 +212,9 @@ internal sealed class ActionRecorder : IDisposable
                 // (the very latest frame may already show the next page), and remember how that page looks.
                 if (TextMatching.FindDialogOption(key, hits) is { } option)
                 {
-                    var hash = WindowsScreenReader.Fingerprint(image, area, ImageFingerprint.PageRect(option.Rect, _scale));
+                    var pageRect = ImageFingerprint.PageRect(option.Rect, _scale);
+                    var hash = WindowsScreenReader.Fingerprint(image, area, pageRect);
+                    if (SnapshotFolder is { } folder) SaveSnapshot(folder, index, image, area, pageRect);
                     return (hits, hash);
                 }
             }

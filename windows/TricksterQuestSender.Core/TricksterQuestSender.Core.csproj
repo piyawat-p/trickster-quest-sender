@@ -6,4 +6,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- Starting snapshots of the quest dialog, shipped inside the app (see Baselines/README.md). -->
+    <EmbeddedResource Include="Baselines\*.json" />
+  </ItemGroup>
 </Project>

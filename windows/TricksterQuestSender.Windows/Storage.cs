@@ -9,6 +9,7 @@ public sealed class AppState
     public List<Preset> Tabs { get; set; } = new();
     public Guid? ActiveTabId { get; set; }
     public bool AlwaysOnTop { get; set; } = true;
+    public bool ThirdFloorPresetAdded { get; set; }
 }
 
 /// <summary>Saves tabs to %APPDATA%\TricksterQuestSender\tabs.json (same JSON shape as the Mac app's presets).</summary>
@@ -18,7 +19,24 @@ internal static class Storage
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "TricksterQuestSender");
     private static readonly string FilePath = Path.Combine(Folder, "tabs.json");
 
-    public static AppState Load()
+    public static AppState Load(out bool needsSave)
+    {
+        var state = LoadSaved();
+        needsSave = !state.ThirdFloorPresetAdded;
+        if (!needsSave) return state;
+
+        const string name = "3rd Floor";
+        if (!state.Tabs.Any(tab => string.Equals(tab.Name, name, StringComparison.OrdinalIgnoreCase)))
+        {
+            var tab = new Preset { Name = name, Config = QuestConfig.CreateThirdFloor(), IsRecorded = true };
+            state.Tabs.Add(tab);
+            if (state.Tabs.Count == 1) state.ActiveTabId = tab.Id;
+        }
+        state.ThirdFloorPresetAdded = true;
+        return state;
+    }
+
+    private static AppState LoadSaved()
     {
         try
         {
@@ -33,10 +51,7 @@ internal static class Storage
             // Broken file: start fresh rather than crash. (The old file is kept as tabs.json.bak below.)
             try { File.Copy(FilePath, FilePath + ".bak", overwrite: true); } catch { }
         }
-        return new AppState
-        {
-            Tabs = { new Preset { Name = "กดจนจบบทสนทนา", Config = QuestConfig.CreateDefault() } },
-        };
+        return new AppState();
     }
 
     public static string Serialize(AppState state) => JsonSerializer.Serialize(state, QuestJson.Options);

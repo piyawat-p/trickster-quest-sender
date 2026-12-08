@@ -64,6 +64,10 @@ public sealed class MainViewModel : ObservableObject
     }
 
     public int RecordedCount { get => _recordedCount; set => Set(ref _recordedCount, value); }
+
+    private bool _isDevMode;
+    /// <summary>Developer tools (Ctrl+Shift+D): capture starting snapshots.</summary>
+    public bool IsDevMode { get => _isDevMode; set => Set(ref _isDevMode, value); }
     public bool AutoRunAfterRecording { get => _autoRunAfterRecording; set => Set(ref _autoRunAfterRecording, value); }
 
     /// <summary>Not running, recording or analysing: settings and tabs can be changed.</summary>
@@ -110,5 +114,6 @@ public sealed class MainViewModel : ObservableObject
         Tabs = Tabs.ToList(),
         ActiveTabId = ActiveTab?.Id,
         AlwaysOnTop = AlwaysOnTop,
+        ThirdFloorPresetAdded = true,
     };
 }

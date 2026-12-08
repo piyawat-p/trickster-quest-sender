@@ -1,0 +1,35 @@
+{
+  "sets" : [
+    {
+      "appVersion" : "mac-snap",
+      "capturedAt" : "2026-11-23 15:11:30",
+      "floor" : 3,
+      "npc" : "Rookie G",
+      "pages" : [
+        {
+          "hash" : "ZAEABrRFKQa0JUQGmK1bBrSMKQYEAAAGBAAABgQAAAasAgAEZCkDBERNAgRkAAAEZAEABFQBAAQEAHAGAADgAA==",
+          "text" : "[1] ทำ [เควส]"
+        },
+        {
+          "hash" : "ZAEABjAphAawcWUGLMbcBpRalQYM5hAGLEoCBgQAAAacGx0EFAAJBAAAcAYAAOAAFALAARg6EAMYeTADmPawBg==",
+          "text" : "[1] 1. รวบรวม Chaos Integer.3Byte"
+        },
+        {
+          "hash" : "AAAAAGQCAHDMAgBgJHFBZWTLxWpMW1liAAAIYQQAAWCUrQ9gVCkKYAQAgGMAAEAHAAAADxQsgBww5MAYOOrBMQ==",
+          "text" : "[1] ดูเหมือนจะขาดอะไรไปนะ."
+        },
+        {
+          "hash" : "TAQAAMwFAACkhBAp5E4TUxRFJqUcAwAAAAAAAAQAAABU7QEANO0BAAQAABgAAAA8AAAAeAAAAPAs8AHkMIgHhA==",
+          "text" : "[1] รับบัคโค้ด [Bad]"
+        },
+        {
+          "hash" : "zAUAAERQGABc3HIMpFU2T7RVGUkMAAAAAAAAAAQAAAAUyTEAVKQ1AMRkAAA0dQAABAAACAAAABwAAAByAAAAeA==",
+          "text" : "[1] เข้าใจแล้วจะช่วยหามาให้"
+        }
+      ],
+      "scale" : 1,
+      "screen" : "1920x1080"
+    }
+  ],
+  "version" : 1
+}
