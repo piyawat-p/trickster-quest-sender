@@ -136,7 +136,7 @@
                 <DockPanel Margin="0,4,0,0">
                     <TextBlock x:Name="VersionText" DockPanel.Dock="Right" Foreground="Gray" FontSize="11" Margin="8,0,0,0"/>
                     <TextBlock Foreground="Gray" FontSize="11" TextWrapping="Wrap"
-                               Text="เชื่อมแท็บเกมให้ขึ้น HTML → F8 เริ่ม → Esc / F8 หยุด"/>
+                               Text="เปิดหน้าเกมใน Chrome หรือ Edge → F8 เริ่ม → Esc / F8 หยุด"/>
                 </DockPanel>
             </StackPanel>
         </Border>
@@ -283,14 +283,14 @@
             <DockPanel Grid.Row="2" Margin="0,6,0,0">
                 <Button Content="+ เพิ่มขั้นตอน" Click="AddStep_Click"/>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
-                    <Button Content="ทดสอบอ่าน HTML" Click="TestHtml_Click" ToolTip="ตรวจการเชื่อมต่อกับแท็บเกม"/>
+                    <Button Content="ทดสอบอ่านปุ่ม [1]" Click="TestAccessibility_Click" ToolTip="อ่านปุ่มในเกมผ่าน Windows Accessibility"/>
                 </StackPanel>
             </DockPanel>
 
             <TextBox Grid.Row="3" Margin="0,6,0,0" Height="70" IsReadOnly="True" TextWrapping="Wrap"
                      VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11"
-                     Text="{Binding HtmlResult}"
-                     Visibility="{Binding HtmlResult, Converter={StaticResource NonEmptyVis}}"/>
+                     Text="{Binding AccessibilityResult}"
+                     Visibility="{Binding AccessibilityResult, Converter={StaticResource NonEmptyVis}}"/>
 
             <WrapPanel Grid.Row="4" Margin="0,6,0,0">
                 <CheckBox Content="วนไม่จำกัด (หยุดเมื่อเช็กไม่ผ่าน)" IsChecked="{Binding Config.Unlimited}" VerticalAlignment="Center"/>

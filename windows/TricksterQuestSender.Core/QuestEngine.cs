@@ -15,6 +15,8 @@ public sealed class QuestEngine
     private readonly IClock _clock;
     private readonly Random _random;
     private readonly Func<BrowserDialog?>? _readBrowser;
+    private readonly bool _useAccessibility;
+    private string BrowserSource => _useAccessibility ? "Accessibility" : "HTML";
     private Guid? _browserSession;
     private string? _lastBrowserPage;
     private bool _lastDialogUsedBrowser;
@@ -29,7 +31,8 @@ public sealed class QuestEngine
     private bool _baselineWarned;
 
     public QuestEngine(IInputDriver input, IScreenReader? screen, IClock? clock = null, Random? random = null,
-                       IReadOnlyList<BaselineSet>? baselines = null, Func<BrowserDialog?>? readBrowser = null)
+                       IReadOnlyList<BaselineSet>? baselines = null, Func<BrowserDialog?>? readBrowser = null,
+                       bool useAccessibility = false)
     {
         _baselines = baselines ?? Baselines.BuiltIn;
         _input = input;
@@ -37,6 +40,7 @@ public sealed class QuestEngine
         _clock = clock ?? new SystemClock();
         _random = random ?? new Random();
         _readBrowser = readBrowser;
+        _useAccessibility = useAccessibility;
     }
 
     public event Action<string>? StatusChanged;
@@ -69,19 +73,21 @@ public sealed class QuestEngine
             if (steps.Any(step => step.Kind is StepKind.ClickNPC or StepKind.ClickText))
                 return Stop("เปลี่ยนขั้นหา NPC หรือคลิกข้อความเป็น “คลิกตำแหน่งที่จับไว้” แล้วจับจุดที่จะคลิก");
             if (steps.Any(step => step.Kind == StepKind.DialogUntilEnd && step.Key != "1"))
-                return Stop("โหมด HTML ใช้ปุ่ม 1 ในขั้นกดจนจบบทสนทนา");
+                return Stop($"โหมด {BrowserSource} ใช้ปุ่ม 1 ในขั้นกดจนจบบทสนทนา");
             if (!needsHtml) _browserSession = null;
         }
 
         try
         {
-            Status(needsHtml ? "กำลังรอการเชื่อมต่อ HTML จากแท็บเกม..." : "กำลังจะเริ่ม...");
+            Status(needsHtml ? $"กำลังค้นหาหน้าเกมผ่าน {BrowserSource}..." : "กำลังจะเริ่ม...");
             await _clock.Delay(config.StartDelayMs, ct);
             if (needsHtml)
             {
                 _browserSession = await WaitForInitialBrowserAsync(ct);
                 if (_browserSession is null)
-                    return Stop("ยังไม่เชื่อม HTML — เปิดแท็บเกมแล้วกดไอคอนส่วนขยายให้ขึ้น HTML จากนั้นกด F8");
+                    return Stop(_useAccessibility
+                        ? "อ่านหน้าเกมผ่าน Accessibility ไม่ได้ — เปิดหน้า Trickster ใน Chrome หรือ Edge แล้วกด F8"
+                        : "ยังไม่เชื่อม HTML — เปิดแท็บเกมแล้วกดไอคอนส่วนขยายให้ขึ้น HTML จากนั้นกด F8");
             }
 
             ScreenPoint? lastClick = null, lastNpc = null;
@@ -135,7 +141,7 @@ public sealed class QuestEngine
                         case StepKind.DialogUntilEnd:
                         {
                             _lastDialogUsedBrowser = _browserSession is not null && step.Key == "1";
-                            if (_lastDialogUsedBrowser) Status($"{label}: รอปุ่ม [1] จาก HTML");
+                            if (_lastDialogUsedBrowser) Status($"{label}: รอปุ่ม [1] จาก {BrowserSource}");
                             var r = _lastDialogUsedBrowser
                                 ? await RunBrowserDialogAsync(step, label, ct)
                                 : await RunDialogAsync(step, label, anchor, ct);
@@ -167,7 +173,7 @@ public sealed class QuestEngine
                                 case DialogOutcomeKind.ClosedBeforeEnd:
                                     return Stop($"หยุด: บทสนทนาปิดก่อนถึงหน้าสุดท้าย ({done})");
                                 case DialogOutcomeKind.BrowserStuck:
-                                    return Stop($"หยุด: หน้า HTML ยังไม่เปลี่ยนหรือปุ่ม [1] ยังไม่พร้อม ({done})");
+                                    return Stop($"หยุด: หน้า {BrowserSource} ยังไม่เปลี่ยนหรือปุ่ม [1] ยังไม่พร้อม ({done})");
                             }
                             break;
                         }
@@ -232,7 +238,7 @@ public sealed class QuestEngine
                             if (htmlOnly)
                             {
                                 if (!await WaitForBrowserPageAsync(page => BrowserContains(page, step.Text), step.TimeoutMs, ct))
-                                    return Stop($"หยุด: ไม่เจอข้อความ “{step.Text}” ใน HTML (รอบที่ {loop})");
+                                    return Stop($"หยุด: ไม่เจอข้อความ “{step.Text}” ผ่าน {BrowserSource} (รอบที่ {loop})");
                                 break;
                             }
                             var hit = await WaitForTextAsync(step.Text, step.TimeoutMs, anchor, ct);
@@ -283,7 +289,7 @@ public sealed class QuestEngine
 
     private async Task<Guid?> WaitForInitialBrowserAsync(CancellationToken ct)
     {
-        var deadline = _clock.Now.AddMilliseconds(1500);
+        var deadline = _clock.Now.AddMilliseconds(_useAccessibility ? 4000 : 1500);
         while (true)
         {
             ct.ThrowIfCancellationRequested();
@@ -304,7 +310,7 @@ public sealed class QuestEngine
             return PressResult.NotFound;
         var before = ReadBrowserDialog();
         if (!before.Focused || !BrowserContains(before, text)) return PressResult.NotFound;
-        Status($"{label}: กด {step.Key} — {text} (HTML)");
+        Status($"{label}: กด {step.Key} — {text} ({BrowserSource})");
         await _input.PressKeyAsync(step.Key, ct);
         return await WaitForBrowserPageAsync(
             page => !page.Open || page.Signature != before.Signature || !BrowserContains(page, text),
@@ -378,7 +384,8 @@ public sealed class QuestEngine
                     {
                         var rookieNames = QuestStep.DefaultNpcNames.Split(", ");
                         var baseline = Baselines.BuiltIn.FirstOrDefault(set => set.Pages.Count > 1
-                            && (string.Equals(set.Npc, npc, StringComparison.OrdinalIgnoreCase)
+                            && ((_useAccessibility && npc.Length == 0)
+                                || string.Equals(set.Npc, npc, StringComparison.OrdinalIgnoreCase)
                                 || (rookieNames.Contains(set.Npc, StringComparer.OrdinalIgnoreCase)
                                     && rookieNames.Contains(npc, StringComparer.OrdinalIgnoreCase)))
                             && TextMatching.Normalize(set.Pages[0].Text) == optionText);
@@ -390,7 +397,7 @@ public sealed class QuestEngine
                     bool isEnd = endByText || (index >= 0 && index == known.Count - 1)
                         || baselineEnd == optionText
                         || TextMatching.HasFloorItem(hits, step.Floor, bracketed: true);
-                    Status($"{label}: กด 1 — {page.Option} (HTML)");
+                    Status($"{label}: กด 1 — {page.Option} ({BrowserSource})");
                     await _input.PressKeyAsync("1", ct);
                     _lastBrowserPage = page.Signature;
                     presses++;

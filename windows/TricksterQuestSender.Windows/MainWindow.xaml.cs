@@ -1,5 +1,4 @@
 using System.Media;
-using System.Net.Sockets;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -13,7 +12,7 @@ public partial class MainWindow : Window
 {
     private readonly MainViewModel _vm = new();
     private readonly WindowsInput _input = new();
-    private readonly BrowserDialogReader _browser = new();
+    private readonly BrowserAccessibilityReader _browser = new();
     private readonly Updater _updater = new();
     private readonly DispatcherTimer _saveTimer;
     private readonly Stack<(Preset Tab, int Index)> _closedTabs = new();
@@ -141,13 +140,17 @@ public partial class MainWindow : Window
             _vm.Status = $"ยังไม่ได้ใส่ข้อความ: {noText.Name}";
             return;
         }
-        if (steps.Any(StepKinds.UsesScreenReading) && BrowserStartProblem() is { } browserProblem)
-        {
-            _vm.Status = browserProblem;
-            return;
-        }
-
         var startMouse = _input.CursorPosition;
+        if (steps.Any(StepKinds.UsesScreenReading))
+        {
+            var openingClick = steps.FirstOrDefault(s => s.Kind is StepKind.ClickPoint or StepKind.ClickStartMouse);
+            ScreenPoint? browserPoint = openingClick?.Kind == StepKind.ClickStartMouse ? startMouse : openingClick?.Point;
+            if (!_browser.Begin(browserPoint))
+            {
+                _vm.Status = "ไม่เจอหน้าต่างเกมที่จุดเปิด — เปิด Trickster ใน Chrome หรือ Edge และให้จุดคลิก NPC อยู่ในหน้าต่างเกม";
+                return;
+            }
+        }
         var cts = new CancellationTokenSource();
         _runCts = cts;
         _vm.IsRunning = true;
@@ -155,7 +158,7 @@ public partial class MainWindow : Window
         StartButton.Content = "หยุด (Esc / F8)";
         RegisterEscape();
 
-        var engine = new QuestEngine(_input, screen: null, readBrowser: _browser.Current);
+        var engine = new QuestEngine(_input, screen: null, readBrowser: _browser.Current, useAccessibility: true);
         engine.StatusChanged += s => Dispatcher.InvokeAsync(() => _vm.Status = s);
         engine.CompletedChanged += n => Dispatcher.InvokeAsync(() => _vm.Completed = n);
 
@@ -171,6 +174,7 @@ public partial class MainWindow : Window
         finally
         {
             UnregisterEscape();
+            _browser.End();
             _runCts = null;
             cts.Dispose();
             _vm.IsRunning = false;
@@ -390,15 +394,25 @@ public partial class MainWindow : Window
     private void StopRecording_Click(object sender, RoutedEventArgs e) => StopRecording();
     private void CancelRecording_Click(object sender, RoutedEventArgs e) => CancelRecording();
 
-    private void StartRecording()
+    private async void StartRecording()
     {
         if (!_vm.IsIdle || _vm.ActiveTab is not { } tab) return;
-        if (_browser.Current() is not { Active: true } browser)
+        CancelAutoStart();
+        if (!_browser.Begin())
         {
-            _vm.Status = "เชื่อมแท็บเกมให้ขึ้น HTML ก่อนเริ่มบันทึก";
+            _vm.Status = "เปิดหน้าเกมใน Chrome หรือ Edge ก่อนเริ่มบันทึก";
             return;
         }
-        CancelAutoStart();
+        _vm.IsAnalyzing = true;
+        _vm.Status = "กำลังค้นหาหน้าเกมผ่าน Accessibility...";
+        var browser = await WaitForAccessibilityAsync();
+        _vm.IsAnalyzing = false;
+        if (browser is null)
+        {
+            _browser.End();
+            _vm.Status = "ไม่พบหน้า Trickster ผ่าน Accessibility";
+            return;
+        }
         var hwnd = new WindowInteropHelper(this).Handle;
         var recorder = new ActionRecorder(_browser.Current, browser.Session, hwnd, Native.GetDpiForSystem() / 96.0);
         recorder.Changed += n => _vm.RecordedCount = n;
@@ -417,6 +431,7 @@ public partial class MainWindow : Window
         _recorder = null;
         _recordingTab = null;
         _vm.IsRecording = false;
+        _browser.End();
         UnregisterEscape();
         _vm.Status = "ยกเลิกการบันทึกแล้ว";
     }
@@ -428,6 +443,7 @@ public partial class MainWindow : Window
         _recorder = null;
         _recordingTab = null;
         _vm.IsRecording = false;
+        _browser.End();
         UnregisterEscape();
 
         if (recorder.Count == 0)
@@ -458,7 +474,7 @@ public partial class MainWindow : Window
         if (steps.Count == 0)
         {
             if (!_vm.Status.StartsWith("วิเคราะห์ไม่สำเร็จ"))
-                _vm.Status = "อ่านบทสนทนาที่บันทึกจาก HTML ไม่ครบ — รอให้ปุ่ม [1] ในแต่ละหน้าขึ้นก่อนกด แล้วลองบันทึกใหม่";
+                _vm.Status = "อ่านบทสนทนาที่บันทึกผ่าน Accessibility ไม่ครบ — รอให้ปุ่ม [1] ในแต่ละหน้าขึ้นก่อนกด แล้วลองบันทึกใหม่";
             return;
         }
 
@@ -505,30 +521,39 @@ public partial class MainWindow : Window
 
     // ------------------------------------------------------------------ tests
 
-    private void TestHtml_Click(object sender, RoutedEventArgs e)
+    private async void TestAccessibility_Click(object sender, RoutedEventArgs e)
     {
-        if (BrowserStartProblem() is { } problem)
+        if (!_vm.IsIdle) return;
+        if (!_browser.Begin())
         {
-            _vm.HtmlResult = "";
-            _vm.Status = problem;
+            _vm.Status = "เปิดหน้าเกมใน Chrome หรือ Edge ก่อนทดสอบ";
             return;
         }
-        var page = _browser.Current();
-        _vm.HtmlResult = page is { Active: true } ? string.Join(Environment.NewLine, page.Lines) : "";
+        _vm.IsAnalyzing = true;
+        _vm.Status = "กำลังอ่านหน้าเกมผ่าน Accessibility...";
+        var page = await WaitForAccessibilityAsync();
+        _browser.End();
+        _vm.IsAnalyzing = false;
+        _vm.AccessibilityResult = page is { Open: true } ? string.Join(Environment.NewLine, page.Lines.Where(line => line.Length > 0)) : "";
         _vm.Status = page switch
         {
-            { Active: true, Open: true } => $"เชื่อมแล้ว — อ่านบทสนทนาจาก HTML ได้ {page.Lines.Length} บรรทัด",
-            { Active: true } => "เชื่อม HTML แล้ว — เปิดบทสนทนากับ NPC เพื่อทดสอบ",
-            _ => "ยังไม่เชื่อม HTML — กดไอคอนส่วนขยายในแท็บเกม",
+            { Open: true, Option.Length: > 0 } => "Accessibility อ่านปุ่ม [1] ได้ — พร้อมทดสอบการรัน",
+            { Open: true } => "เห็นกล่องบทสนทนา แต่ยังไม่พบปุ่ม [1] ที่ใช้งานได้",
+            { Active: true } => "พบหน้าเกม — เปิดบทสนทนากับ NPC แล้วทดสอบอีกครั้ง",
+            _ => "ไม่พบหน้า Trickster ผ่าน Accessibility",
         };
     }
 
-    private string? BrowserStartProblem() => _browser.StartError switch
+    private async Task<BrowserDialog?> WaitForAccessibilityAsync()
     {
-        SocketError.AddressAlreadyInUse => "ช่องเชื่อม HTML ถูกใช้อยู่ — ปิดแอป Trickster Quest Sender ตัวอื่นแล้วเปิดแอปนี้ใหม่",
-        { } error => $"เปิดช่องเชื่อม HTML ไม่ได้ ({error})",
-        _ => null,
-    };
+        long deadline = Environment.TickCount64 + 4000;
+        do
+        {
+            if (_browser.Current() is { Active: true } page) return page;
+            await Task.Delay(50);
+        } while (Environment.TickCount64 < deadline);
+        return null;
+    }
 
     // ------------------------------------------------------------------ saving & updates
 

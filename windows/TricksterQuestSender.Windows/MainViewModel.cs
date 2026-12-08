@@ -11,7 +11,7 @@ public sealed class MainViewModel : ObservableObject
     private bool _isRunning;
     private string _status = "พร้อม — ยืนใกล้ NPC แล้วกด F8 หรือปุ่มเริ่ม";
     private int _completed;
-    private string _htmlResult = "";
+    private string _accessibilityResult = "";
     private bool _alwaysOnTop = true;
     private string? _updateVersion;
     private bool _isRecording, _isAnalyzing, _autoRunAfterRecording = true;
@@ -93,7 +93,7 @@ public sealed class MainViewModel : ObservableObject
 
     public string Status { get => _status; set => Set(ref _status, value); }
     public int Completed { get => _completed; set => Set(ref _completed, value); }
-    public string HtmlResult { get => _htmlResult; set => Set(ref _htmlResult, value); }
+    public string AccessibilityResult { get => _accessibilityResult; set => Set(ref _accessibilityResult, value); }
     public bool AlwaysOnTop { get => _alwaysOnTop; set => Set(ref _alwaysOnTop, value); }
 
     public string? UpdateVersion
