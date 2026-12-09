@@ -62,6 +62,8 @@ struct QuestStep: Identifiable, Codable, Equatable {
     var maxPresses: Int = 15
     /// dialogUntilEnd: option line of the last page. Pressing it ends the round.
     var endText: String = ""
+    /// Optional wording in the dialog body that identifies the last page.
+    var endBodyText: String = ""
     /// dialogUntilEnd: option lines seen while recording (one per line). A page that matches none
     /// of them means the wording changed (e.g. not enough items) → stop.
     var pages: String = ""
@@ -93,7 +95,7 @@ struct QuestStep: Identifiable, Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case id, kind, name, enabled, x, y, key, text, timeoutMs, delayAfterMs, npcOffsetY
-        case stopText, retryMs, maxPresses, endText, pages, pageHashes
+        case stopText, retryMs, maxPresses, endText, endBodyText, pages, pageHashes
     }
 
     static func npcStep(name: String = "หาแล้วคลิก NPC", delayAfterMs: Int = 800) -> QuestStep {
@@ -120,6 +122,7 @@ extension QuestStep {
         retryMs = try c.decodeIfPresent(Int.self, forKey: .retryMs) ?? 2500
         maxPresses = try c.decodeIfPresent(Int.self, forKey: .maxPresses) ?? 15
         endText = try c.decodeIfPresent(String.self, forKey: .endText) ?? ""
+        endBodyText = try c.decodeIfPresent(String.self, forKey: .endBodyText) ?? ""
         pages = try c.decodeIfPresent(String.self, forKey: .pages) ?? ""
         pageHashes = try c.decodeIfPresent(String.self, forKey: .pageHashes) ?? ""
     }

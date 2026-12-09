@@ -39,6 +39,7 @@ final class QuestRunner {
     @ObservationIgnored private var runTask: Task<Void, Never>?
     /// Where the dialog was last seen; reading just this area is much faster than the whole screen.
     @ObservationIgnored private var dialogRegion: CGRect?
+    @ObservationIgnored private var dialogTarget: ScreenReader.CaptureTarget?
     @ObservationIgnored private var browserReader: BrowserDialogReader?
     @ObservationIgnored private var browserSession: UUID?
     @ObservationIgnored private var lastBrowserPage: String?
@@ -134,6 +135,7 @@ final class QuestRunner {
         currentLoop = 0
         completedCount = 0
         dialogRegion = nil
+        dialogTarget = nil
         let snapshot = config
         let startMouse = Clicker.currentLocation
         runTask = Task { [weak self] in
@@ -649,6 +651,7 @@ final class QuestRunner {
                             return
                         }
                         status = "บทสนทนาไม่ขึ้น ลองคลิก NPC ใหม่ (\(noDialogStreak)/3)"
+                        afterBrowserDialog = false
                         continue outer
                     case .missingRequired:
                         finish("หยุด: บทสนทนาจบโดยไม่เจอ “\(step.text)” (\(done))")
@@ -667,6 +670,9 @@ final class QuestRunner {
                         return
                     case .browserStuck:
                         finish("หยุด: หน้า HTML ยังไม่เปลี่ยนหรือปุ่ม [1] ยังไม่พร้อม (\(done))")
+                        return
+                    case .missingEndBody:
+                        finish("หยุด: ไม่เจอข้อความจบรอบ “\(step.endBodyText)” (\(done))")
                         return
                     }
 
@@ -815,7 +821,7 @@ final class QuestRunner {
 
     private enum DialogResult {
         case finished, neverOpened, missingRequired, stopTextSeen, tooManyPresses
-        case unknownPage(String), closedBeforeEnd, browserStuck
+        case unknownPage(String), closedBeforeEnd, browserStuck, missingEndBody
     }
 
     private struct BrowserDisconnected: LocalizedError {
@@ -835,10 +841,11 @@ final class QuestRunner {
         let required = step.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let stop = step.stopText.trimmingCharacters(in: .whitespacesAndNewlines)
         let end = step.endText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bodyTerms = DialogPageMatching.bodyTerms(step.endBodyText)
         let clock = ContinuousClock()
         var deadline = clock.now.advanced(by: .milliseconds(step.timeoutMs))
         var closedSince: ContinuousClock.Instant?
-        var candidate: String?
+        var candidate: (signature: String, bodyEnd: Bool)?
         var sawRequired = required.isEmpty
         var presses = 0
 
@@ -849,42 +856,69 @@ final class QuestRunner {
             if !sawRequired, ScreenReader.findFuzzy(required, in: hits) != nil { sawRequired = true }
             if !stop.isEmpty, ScreenReader.findFuzzy(stop, in: hits) != nil { return .stopTextSeen }
             let success: DialogResult = sawRequired ? .finished : .missingRequired
+            let bodyEnd = page.open && DialogPageMatching.bodyMatches(page.bodyLines, terms: bodyTerms)
 
             if !page.open && presses > 0 {
                 if closedSince == nil { closedSince = clock.now }
                 if let closedSince, closedSince.duration(to: clock.now) >= .milliseconds(300) {
                     lastBrowserPage = nil
+                    if !bodyTerms.isEmpty { return .missingEndBody }
                     return known.isEmpty && end.isEmpty ? success : .closedBeforeEnd
                 }
             } else {
                 closedSince = nil
             }
 
-            if page.focused && page.open && !page.option.isEmpty && page.signature != lastBrowserPage {
-                if candidate == page.signature {
-                    let index = known.firstIndex { Self.sameLine($0, page.option) }
+            if page.focused && page.open && !page.option.isEmpty {
+                let alreadyPressed = page.signature == lastBrowserPage
+                let confirmed = candidate?.signature == page.signature && candidate?.bodyEnd == bodyEnd
+                if confirmed && alreadyPressed && presses > 0 && bodyEnd {
+                    return success
+                }
+                if confirmed && !alreadyPressed {
+                    let index = DialogPageMatching.text(page.option, in: known)
                     let endByText = !end.isEmpty && Self.sameLine(end, page.option)
-                    if !known.isEmpty, index == nil, !endByText { return .unknownPage(page.option) }
+                    if !known.isEmpty, index == nil, !endByText, !bodyEnd { return .unknownPage(page.option) }
                     if presses >= step.maxPresses { return .tooManyPresses }
-                    let isEnd = endByText || (index != nil && index == known.indices.last)
+                    let isEnd = bodyEnd || (bodyTerms.isEmpty && (endByText || (index != nil && index == known.indices.last)))
+                    if !bodyTerms.isEmpty && !bodyEnd && (endByText || (index != nil && index == known.indices.last)) {
+                        if clock.now >= deadline { return .missingEndBody }
+                        try await clock.sleep(for: .milliseconds(25))
+                        continue
+                    }
                     status = "\(label): กด 1 — \(page.option) (HTML)"
+                    try Task.checkCancellation()
                     await Clicker.press(keyCode: keyCode)
                     lastBrowserPage = page.signature
                     presses += 1
                     candidate = nil
                     if isEnd {
-                        try await Task.sleep(for: .milliseconds(min(step.retryMs, 1000)))
+                        try await settleBrowserEnd(signature: page.signature, milliseconds: min(step.retryMs, 1000))
                         return success
                     }
                     deadline = clock.now.advanced(by: .milliseconds(max(step.retryMs, 1000)))
+                    continue
                 } else {
-                    candidate = page.signature
+                    candidate = (!alreadyPressed || bodyEnd) ? (page.signature, bodyEnd) : nil
                 }
             } else {
                 candidate = nil
             }
             if clock.now >= deadline { return presses == 0 && !page.open ? .neverOpened : .browserStuck }
-            try await Task.sleep(for: .milliseconds(50))
+            try await Task.sleep(for: .milliseconds(25))
+        }
+    }
+
+    private func settleBrowserEnd(signature: String, milliseconds: Int) async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .milliseconds(milliseconds))
+        var changed = false
+        while clock.now < deadline {
+            let page = try readBrowserDialog()
+            let noLongerOnLastPage = !page.open || (!page.option.isEmpty && page.signature != signature)
+            if changed && noLongerOnLastPage { return }
+            changed = noLongerOnLastPage
+            try await clock.sleep(until: min(deadline, clock.now.advanced(by: .milliseconds(25))))
         }
     }
 
@@ -907,80 +941,104 @@ final class QuestRunner {
         let required = step.text.trimmingCharacters(in: .whitespaces)
         let stopWord = step.stopText.trimmingCharacters(in: .whitespaces)
         let endText = step.endText.trimmingCharacters(in: .whitespaces)
+        let bodyTerms = DialogPageMatching.bodyTerms(step.endBodyText)
         let known = step.knownPages
         let recordedImages = step.knownPageHashes
         let useImages = recordedImages.contains { $0 != nil }
-        /// Images for this run: starts as the recording; a page recognised only by text gets its
-        /// current look here (this run only; the tab's recording is never changed).
         var images = recordedImages
         let clock = ContinuousClock()
-        let target = try await ScreenReader.captureTarget(near: point)
+        let target: ScreenReader.CaptureTarget
+        if let existing = dialogTarget, existing.contains(point) {
+            target = existing
+        } else {
+            target = try await ScreenReader.captureTarget(near: point)
+            dialogTarget = target
+        }
         var ocrCache = ScreenReader.DialogOCRCache()
 
         var sawRequired = required.isEmpty
         var presses = 0
         var lastPageKey: String?
-        var lastPressAt = Date.distantPast
+        var lastPressAt: ContinuousClock.Instant?
+        var retriesOnPage = 0
+        var samePageReads = 0
+        var sameBodyReads = 0
         var candidateKey: String?
+        var candidateBodyEnd = false
         var unknownReads = 0
         var missing = 0
         var missingSince: ContinuousClock.Instant?
         var lastOptionRect: CGRect?
-        let openDeadline = Date().addingTimeInterval(Double(step.timeoutMs) / 1000)
+        let openDeadline = clock.now.advanced(by: .milliseconds(step.timeoutMs))
 
         while !Task.isCancelled {
             let nextRead = clock.now.advanced(by: .milliseconds(35))
-            var shot: ScreenText?
+            let retryDue = lastPressAt.map {
+                $0.duration(to: clock.now) >= DialogPageMatching.retryDelay(milliseconds: step.retryMs, retries: retriesOnPage)
+            } ?? false
+            var shot: ScreenImage?
             if let region = dialogRegion {
-                shot = try await ScreenReader.readDetailed(target, region: region, cache: &ocrCache)
+                shot = try await ScreenReader.captureDialog(target, region: region)
             }
             var readRegion = shot != nil
-            if shot == nil { shot = try await ScreenReader.readDetailed(target, cache: &ocrCache) }
-            var hits = shot?.hits ?? []
-            var option = ScreenReader.findDialogOption(key: step.key, in: hits)
+            if shot == nil { shot = try await ScreenReader.captureDialog(target) }
 
-            // Not in the usual spot: check the whole screen before deciding the dialog is gone.
-            if option == nil && readRegion && (missing == 1 || (presses == 0 && missing == 0)) {
-                shot = try await ScreenReader.readDetailed(target, cache: &ocrCache)
-                readRegion = false
-                hits = shot?.hits ?? []
-                option = ScreenReader.findDialogOption(key: step.key, in: hits)
-            }
-
-            if !required.isEmpty && ScreenReader.findFuzzy(required, in: hits) != nil { sawRequired = true }
-            if !stopWord.isEmpty && ScreenReader.findFuzzy(stopWord, in: hits) != nil { return .stopTextSeen }
-
+            var option: TextHit?
             var look: Data?
-            var pageIndex: Int?
-            var how = ""
-            if let shot, let rect = option?.rect ?? lastOptionRect, useImages {
-                look = ImageFingerprint.make(shot.image, crop: shot.pixelRect(for: ScreenReader.pageRect(around: rect)))
-                if let look {
-                    let scored = images.enumerated()
-                        .compactMap { i, h in h.map { (index: i, distance: ImageFingerprint.distance(look, $0)) } }
-                        .sorted { $0.distance < $1.distance }
-                    if let best = scored.first, best.distance <= ImageFingerprint.matchThreshold,
-                       scored.count < 2 || scored[1].distance - best.distance >= ImageFingerprint.requiredMargin {
-                        pageIndex = best.index
-                        how = "ภาพตรง \(Int(((1 - best.distance) * 100).rounded()))%"
-                        if option == nil { option = TextHit(text: "", rect: rect) }
+            var match: DialogPageMatching.ImageMatch?
+            var hits: [TextHit] = []
+
+            // Compare a fresh crop to the recording before running Vision. Keep OCR for text
+            // conditions, moved dialogs, ambiguous images and retries on a stuck page.
+            if readRegion, useImages, sawRequired, stopWord.isEmpty, bodyTerms.isEmpty, !retryDue,
+               let shot, let rect = lastOptionRect,
+               let fingerprint = ImageFingerprint.make(shot.image, crop: shot.pixelRect(for: ScreenReader.pageRect(around: rect))),
+               let recorded = DialogPageMatching.image(fingerprint, in: recordedImages, threshold: DialogPageMatching.imageOnlyThreshold) {
+                option = TextHit(text: known[recorded.index], rect: rect)
+                look = fingerprint
+                match = recorded
+            } else {
+                if let shot { hits = try await ScreenReader.readDialog(shot, cropped: readRegion, cache: &ocrCache) }
+                option = ScreenReader.findDialogOption(key: step.key, in: hits)
+
+                if option == nil && readRegion && (missing == 1 || (presses == 0 && missing == 0)) {
+                    shot = try await ScreenReader.captureDialog(target)
+                    readRegion = false
+                    if let shot { hits = try await ScreenReader.readDialog(shot, cropped: false, cache: &ocrCache) }
+                    option = ScreenReader.findDialogOption(key: step.key, in: hits)
+                }
+                if useImages, let shot, let rect = option?.rect ?? lastOptionRect {
+                    look = ImageFingerprint.make(shot.image, crop: shot.pixelRect(for: ScreenReader.pageRect(around: rect)))
+                    if let look {
+                        match = DialogPageMatching.image(look, in: images, threshold: ImageFingerprint.matchThreshold)
+                        if option == nil, let match { option = TextHit(text: known[match.index], rect: rect) }
                     }
                 }
             }
+
+            if !sawRequired && ScreenReader.findFuzzy(required, in: hits) != nil { sawRequired = true }
+            if !stopWord.isEmpty && ScreenReader.findFuzzy(stopWord, in: hits) != nil { return .stopTextSeen }
+            let body = bodyTerms.isEmpty ? [] : hits.map(\.text).filter { !DialogPageMatching.isOptionLine($0) }
+            let bodyEnd = DialogPageMatching.bodyMatches(body, terms: bodyTerms)
+            var pageIndex = match?.index
+            var how = match.map { "ภาพตรง \(Int(((1 - $0.distance) * 100).rounded()))%" } ?? ""
 
             guard let option else {
                 missing += 1
                 if missingSince == nil { missingSince = clock.now }
                 if presses == 0 {
-                    if Date() > openDeadline { return .neverOpened }
+                    if clock.now > openDeadline { return .neverOpened }
                     status = "\(label): รอบทสนทนาขึ้น..."
                 } else {
                     if missing >= 3, let missingSince, missingSince.duration(to: clock.now) >= .milliseconds(240) {
+                        if !bodyTerms.isEmpty { return .missingEndBody }
                         if !endText.isEmpty || !known.isEmpty { return .closedBeforeEnd }
                         return sawRequired ? .finished : .missingRequired
                     }
                 }
                 candidateKey = nil
+                samePageReads = 0
+                sameBodyReads = 0
                 unknownReads = 0
                 try await clock.sleep(until: nextRead)
                 continue
@@ -995,12 +1053,14 @@ final class QuestRunner {
                 dialogRegion = updatedRegion
             }
             lastOptionRect = option.rect
-            if pageIndex == nil, let byText = known.firstIndex(where: { Self.sameLine($0, option.text) }) {
+            if pageIndex == nil, let byText = DialogPageMatching.text(option.text, in: known) {
                 pageIndex = byText
                 how = "ข้อความ"
             }
-            if pageIndex == nil && !known.isEmpty {
+            if pageIndex == nil && !known.isEmpty && !bodyEnd {
                 candidateKey = nil
+                samePageReads = 0
+                sameBodyReads = 0
                 unknownReads += 1
                 if unknownReads >= 2 { return .unknownPage(option.text) }
                 try await clock.sleep(until: nextRead)
@@ -1018,29 +1078,48 @@ final class QuestRunner {
             }
 
             // ---- New page: confirm on two reads in a row first.
-            let matchesCandidate = candidateKey == pageKey
-                || (pageIndex == nil && candidateKey.map { Self.sameLine($0, pageKey) } == true)
-            if isNewPage && !matchesCandidate {
-                candidateKey = pageKey
-                try await clock.sleep(until: nextRead)
-                continue
+            let matchesCandidate = candidateBodyEnd == bodyEnd && (candidateKey == pageKey
+                || (pageIndex == nil && candidateKey.map { Self.sameLine($0, pageKey) } == true))
+            if isNewPage {
+                samePageReads = 0
+                sameBodyReads = 0
+                if !matchesCandidate {
+                    candidateKey = pageKey
+                    candidateBodyEnd = bodyEnd
+                    try await clock.sleep(until: nextRead)
+                    continue
+                }
+            } else {
+                samePageReads += 1
+                sameBodyReads = bodyEnd ? sameBodyReads + 1 : 0
+                if sameBodyReads >= 2 { return sawRequired ? .finished : .missingRequired }
             }
             candidateKey = nil
 
-            let stuck = Date().timeIntervalSince(lastPressAt) * 1000 > Double(step.retryMs)
-            if isNewPage || stuck {
+            let isLastRecorded = pageIndex != nil && pageIndex == known.indices.last
+            let isEndOption = isLastRecorded || (!endText.isEmpty && Self.sameLine(endText, option.text))
+            if !bodyTerms.isEmpty && !bodyEnd && isEndOption {
+                if retryDue || (lastPressAt == nil && clock.now > openDeadline) { return .missingEndBody }
+                try await clock.sleep(until: nextRead)
+                continue
+            }
+
+            if isNewPage || (retryDue && samePageReads >= 2 && !bodyEnd) {
                 if presses >= step.maxPresses { return .tooManyPresses }
-                let isLastRecorded = pageIndex != nil && !known.isEmpty && pageIndex == known.count - 1
-                let isEnd = isLastRecorded || (!endText.isEmpty && Self.sameLine(endText, option.text))
+                let isEnd = bodyEnd || (bodyTerms.isEmpty && isEndOption)
                 let pageLabel = pageIndex.map { "หน้า \($0 + 1)/\(known.count) (\(how))" } ?? option.text
                 status = "\(label): กด \(step.key) — \(pageLabel)\(isNewPage ? "" : " (กดซ้ำ)")\(isEnd ? " · หน้าสุดท้าย" : "")"
+                try Task.checkCancellation()
                 await Clicker.press(keyCode: keyCode)
                 if isNewPage, useImages, how == "ข้อความ", let pageIndex, let look {
                     images[pageIndex] = look
                 }
                 presses += 1
+                retriesOnPage = isNewPage ? 0 : retriesOnPage + 1
+                samePageReads = 0
+                sameBodyReads = 0
                 lastPageKey = pageKey
-                lastPressAt = Date()
+                lastPressAt = clock.now
 
                 if isEnd {
                     // Give the game a moment to take the press, but never press the last page twice.

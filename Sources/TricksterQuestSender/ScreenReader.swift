@@ -19,6 +19,15 @@ struct ScreenText {
 
     /// Converts a screen rect (points) to this image's pixels.
     func pixelRect(for r: CGRect) -> CGRect {
+        ScreenImage(image: image, area: area).pixelRect(for: r)
+    }
+}
+
+struct ScreenImage {
+    let image: CGImage
+    let area: CGRect
+
+    func pixelRect(for r: CGRect) -> CGRect {
         let sx = CGFloat(image.width) / area.width
         let sy = CGFloat(image.height) / area.height
         return CGRect(x: (r.minX - area.minX) * sx, y: (r.minY - area.minY) * sy,
@@ -185,6 +194,8 @@ enum ScreenReader {
     struct CaptureTarget {
         fileprivate let display: SCDisplay
         fileprivate let content: SCShareableContent
+
+        func contains(_ point: CGPoint) -> Bool { CGDisplayBounds(display.displayID).contains(point) }
     }
 
     /// Looks up the display once, so repeated captures are cheap.
@@ -201,18 +212,18 @@ enum ScreenReader {
         try await capture(target.display, content: target.content, region: nil)
     }
 
-    static func readDetailed(_ target: CaptureTarget, region: CGRect? = nil,
-                             cache: inout DialogOCRCache) async throws -> ScreenText? {
+    static func captureDialog(_ target: CaptureTarget, region: CGRect? = nil) async throws -> ScreenImage? {
         let area = region.map { $0.intersection(CGDisplayBounds(target.display.displayID)) }
         if let area, area.isNull || area.width <= 10 || area.height <= 10 { return nil }
         let (image, bounds) = try await capture(target.display, content: target.content, region: area)
-        let hits: [TextHit]
-        if region != nil {
-            hits = try await cache.read(image, bounds: bounds)
-        } else {
-            hits = try await recognize(image, displayBounds: bounds)
+        return ScreenImage(image: image, area: bounds)
+    }
+
+    static func readDialog(_ shot: ScreenImage, cropped: Bool, cache: inout DialogOCRCache) async throws -> [TextHit] {
+        if cropped {
+            return try await cache.read(shot.image, bounds: shot.area)
         }
-        return ScreenText(hits: hits, image: image, area: bounds)
+        return try await recognize(shot.image, displayBounds: shot.area)
     }
 
     static func recognizeText(in image: CGImage, bounds: CGRect) async throws -> [TextHit] {

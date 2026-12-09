@@ -33,6 +33,7 @@
       // The comment can be typed onto the screen while the choices stay the same.
       signature: JSON.stringify([npc, ...labels]),
       lines: [npc, ...body, ...labels].filter(Boolean),
+      body,
     };
   };
 

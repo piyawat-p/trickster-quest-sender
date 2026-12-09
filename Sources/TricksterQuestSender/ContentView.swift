@@ -354,6 +354,13 @@ struct StepRow: View {
                     }
                 }
                 HStack {
+                    Text("จบรอบเมื่อเจอข้อความในบทสนทนา")
+                    TextField("เช่น ต้องการข้อมูล", text: $step.endBodyText)
+                        .frame(width: 200)
+                        .accessibilityLabel("ข้อความในบทสนทนาที่ใช้จบรอบ")
+                        .help("เมื่อกรอก แอปจะใช้ข้อความในบทสนทนากำหนดหน้าสุดท้าย กดหน้านั้นหนึ่งครั้งแล้วจบรอบ ใส่หลายคำคั่นด้วย | ใช้ข้อความจาก HTML เมื่อเชื่อมแท็บ หรือข้อความที่อ่านจากจอ")
+                }
+                HStack {
                     Stepper("รอบทสนทนาขึ้น \(step.timeoutMs) ms", value: $step.timeoutMs, in: 500...15_000, step: 500)
                         .fixedSize()
                     Stepper("หน้าค้างนานกว่า \(step.retryMs) ms กดซ้ำ", value: $step.retryMs, in: 500...10_000, step: 250)

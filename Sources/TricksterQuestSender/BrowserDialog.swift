@@ -9,6 +9,12 @@ struct BrowserDialog: Decodable {
     let signature: String
     let option: String
     let lines: [String]
+    let body: [String]?
+
+    var bodyLines: [String] {
+        // Older versions of the extension included these lines in the shared text list.
+        body ?? lines.filter { !DialogPageMatching.isOptionLine($0) }
+    }
 }
 
 /// Receives snapshots from the explicitly paired browser tab on loopback.
