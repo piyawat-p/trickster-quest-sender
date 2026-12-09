@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+    <channel>
+        <title>Trickster Quest Sender for macOS</title>
+        <link>https://github.com/piyawat-p/trickster-quest-sender/releases</link>
+        <item>
+            <title>Trickster Quest Sender 1.1.0</title>
+            <pubDate>Wed, 09 Dec 2026 02:06:18 +0000</pubDate>
+            <sparkle:version>1.1.0</sparkle:version>
+            <sparkle:shortVersionString>1.1.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/piyawat-p/trickster-quest-sender/releases/download/macos-v1.1.0/TricksterQuestSender-macOS-1.1.0.dmg" length="2361434" type="application/octet-stream" sparkle:edSignature="AaezPkeCVP/Ido3X9fdqwrgxpb1SY9CwU3Wfd5eJwnpbjIaJQxBLpCo6lfiJgsWW89T2WLOGuQHux0xEskY5Cw=="></enclosure>
+        </item>
+    </channel>
+</rss><!-- sparkle-signatures:
+edSignature: EHkfQ6lbUEWcH+LQj6kvGn8evbAIDAEStDwVJmXWo0cDVnCDQUHY6XEdpSjx8eLjElOp1sfXA9zWerjFtBc4Cg==
+length: 1230
+-->

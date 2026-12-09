@@ -9,13 +9,22 @@
 
 ## ต้องมี
 - macOS 14 (Sonoma) ขึ้นไป
-- Xcode หรือ Command Line Tools (`xcode-select --install`)
 
-## Build และเปิด
+## ติดตั้งและอัปเดตบน Mac
+
+เปิด [ไฟล์ติดตั้ง macOS](https://github.com/piyawat-p/trickster-quest-sender/releases/tag/macos-v1.1.0) แล้วลากแอปไปที่ **Applications** เปิดแอปจากโฟลเดอร์นั้น
+เมื่อมีรุ่นใหม่ ให้เลือก **Trickster Quest Sender → ตรวจหาอัปเดต…** แอปจะตรวจลายเซ็นไฟล์และให้เลือกติดตั้งจากหน้าต่างอัปเดต
+
+## Build จากซอร์สสำหรับพัฒนา
+
+ใช้ Xcode หรือ Command Line Tools (`xcode-select --install`)
+
 ```bash
 ./build-app.sh
 open build/TricksterQuestSender.app
 ```
+
+สำหรับการสร้างไฟล์ติดตั้งและเผยแพร่รุ่นถัดไป ดู [คู่มือปล่อยรุ่น macOS](macos/README.md)
 
 ## สิทธิ์ที่ต้องเปิด (System Settings → Privacy & Security)
 - **Accessibility**: ใช้คลิก กดปุ่ม และปุ่มลัด F8/Esc

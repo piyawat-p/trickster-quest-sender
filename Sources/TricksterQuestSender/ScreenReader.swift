@@ -201,8 +201,60 @@ enum ScreenReader {
         try await capture(target.display, content: target.content, region: nil)
     }
 
+    static func readDetailed(_ target: CaptureTarget, region: CGRect? = nil,
+                             cache: inout DialogOCRCache) async throws -> ScreenText? {
+        let area = region.map { $0.intersection(CGDisplayBounds(target.display.displayID)) }
+        if let area, area.isNull || area.width <= 10 || area.height <= 10 { return nil }
+        let (image, bounds) = try await capture(target.display, content: target.content, region: area)
+        let hits: [TextHit]
+        if region != nil {
+            hits = try await cache.read(image, bounds: bounds)
+        } else {
+            hits = try await recognize(image, displayBounds: bounds)
+        }
+        return ScreenText(hits: hits, image: image, area: bounds)
+    }
+
     static func recognizeText(in image: CGImage, bounds: CGRect) async throws -> [TextHit] {
         try await recognize(image, displayBounds: bounds)
+    }
+
+    struct DialogOCRCache {
+        private struct Frame {
+            let bounds: CGRect
+            let width: Int
+            let height: Int
+            let stride: Int
+            let bitsPerComponent: Int
+            let bitsPerPixel: Int
+            let bitmapInfo: CGBitmapInfo
+            let bytes: Data
+            let hits: [TextHit]
+
+            func matches(_ image: CGImage, bounds: CGRect, bytes: Data) -> Bool {
+                self.bounds == bounds && width == image.width && height == image.height
+                    && stride == image.bytesPerRow && bitsPerComponent == image.bitsPerComponent
+                    && bitsPerPixel == image.bitsPerPixel && bitmapInfo == image.bitmapInfo
+                    && self.bytes == bytes
+            }
+        }
+
+        private var previous: Frame?
+
+        mutating func read(_ image: CGImage, bounds: CGRect) async throws -> [TextHit] {
+            guard image.width * image.height <= 1_000_000,
+                  let pixels = image.dataProvider?.data else {
+                return try await ScreenReader.recognize(image, displayBounds: bounds)
+            }
+            let bytes = pixels as Data
+            if let previous, previous.matches(image, bounds: bounds, bytes: bytes) { return previous.hits }
+
+            let hits = try await ScreenReader.recognize(image, displayBounds: bounds)
+            previous = Frame(bounds: bounds, width: image.width, height: image.height, stride: image.bytesPerRow,
+                             bitsPerComponent: image.bitsPerComponent, bitsPerPixel: image.bitsPerPixel,
+                             bitmapInfo: image.bitmapInfo, bytes: bytes, hits: hits)
+            return hits
+        }
     }
 
     // MARK: - Fuzzy matching (OCR output varies a little between screenshots)

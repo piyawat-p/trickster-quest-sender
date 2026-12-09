@@ -1,6 +1,20 @@
 import SwiftUI
+#if canImport(Sparkle)
+import Sparkle
+#endif
 
+/// Entry point: `--snap-baseline` runs the developer snapshot command (see snap-baseline.sh)
+/// instead of the app.
 @main
+enum Entry {
+    static func main() {
+        if CommandLine.arguments.contains("--snap-baseline") {
+            MainActor.assumeIsolated { BaselineSnapper.runFromCommandLine(CommandLine.arguments) }
+        }
+        TricksterQuestSenderApp.main()
+    }
+}
+
 struct TricksterQuestSenderApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     /// Created exactly once. (A `@State` initial value is re-evaluated every time SwiftUI
@@ -12,13 +26,26 @@ struct TricksterQuestSenderApp: App {
             ContentView().environment(runner)
         }
         .windowResizability(.contentMinSize)
-        .commands { TabCommands(runner: runner) }
+        .commands {
+            TabCommands(runner: runner)
+            #if canImport(Sparkle)
+            CommandGroup(after: .appInfo) {
+                Button("ตรวจหาอัปเดต…") {
+                    AppModel.updates.checkForUpdates(nil)
+                }
+                .disabled(runner.isRunning || runner.isRecording || runner.isAnalyzing)
+            }
+            #endif
+        }
     }
 }
 
 @MainActor
 enum AppModel {
     static let runner = QuestRunner()
+    #if canImport(Sparkle)
+    static let updates = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+    #endif
 }
 
 /// Browser-like keyboard shortcuts for tabs.
@@ -55,6 +82,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         debugLog("launched; windows=\(NSApp.windows.count)")
         // Event monitors must be installed only now, after NSApplication is fully up.
         AppModel.runner.startSystemHooks()
+        #if canImport(Sparkle)
+        _ = AppModel.updates
+        #endif
         // Log every mouse click the app receives, to see if clicks reach the window.
         NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
             debugLog("mouseDown in window=\(event.window?.title ?? "nil") key=\(event.window?.isKeyWindow ?? false) at \(event.locationInWindow)")

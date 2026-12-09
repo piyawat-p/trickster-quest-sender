@@ -39,6 +39,9 @@ final class QuestRunner {
     @ObservationIgnored private var runTask: Task<Void, Never>?
     /// Where the dialog was last seen; reading just this area is much faster than the whole screen.
     @ObservationIgnored private var dialogRegion: CGRect?
+    @ObservationIgnored private var browserReader: BrowserDialogReader?
+    @ObservationIgnored private var browserSession: UUID?
+    @ObservationIgnored private var lastBrowserPage: String?
     @ObservationIgnored private var hotkeys: HotkeyMonitor?
     @ObservationIgnored private var persistTask: Task<Void, Never>?
     @ObservationIgnored private var terminateObserver: NSObjectProtocol?
@@ -73,6 +76,7 @@ final class QuestRunner {
     func startSystemHooks() {
         guard !hooksStarted else { return }
         hooksStarted = true
+        browserReader = BrowserDialogReader()
         terminateObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -556,22 +560,27 @@ final class QuestRunner {
     }
 
     private func run(_ cfg: QuestConfig, startMouse: CGPoint) async {
+        let browser = browserReader?.current()
+        browserSession = browser?.active == true ? browser?.session : nil
+        lastBrowserPage = nil
         status = "กำลังจะเริ่ม..."
         guard await wait(ms: cfg.startDelayMs) else { return }
 
         let steps = cfg.steps.filter(\.enabled)
         var lastClick: CGPoint?
         var lastNPC: CGPoint?
+        var lastNPCStep: UUID?
         var anchor = startMouse   // which display to read for text checks
         var loop = 0
         var noDialogStreak = 0
+        var afterBrowserDialog = false
 
         outer: while cfg.unlimited || loop < max(cfg.loops, 1) {
             loop += 1
             currentLoop = loop
             let total = cfg.unlimited ? "∞" : "\(cfg.loops)"
 
-            for step in steps {
+            for (index, step) in steps.enumerated() {
                 // If the mouse is no longer where we left it, the user took over: stop.
                 if cfg.stopIfMouseMoved, let last = lastClick {
                     let now = Clicker.currentLocation
@@ -590,7 +599,11 @@ final class QuestRunner {
                     do {
                         // Once the NPC was found, don't wait long: its spot is already known.
                         let timeout = lastNPC == nil ? step.timeoutMs : min(step.timeoutMs, 800)
-                        hit = try await waitForNPC(names, timeoutMs: timeout, prefer: lastNPC)
+                        if browserSession != nil, lastNPCStep == step.id, noDialogStreak == 0 {
+                            hit = nil
+                        } else {
+                            hit = try await waitForNPC(names, timeoutMs: timeout, prefer: lastNPC)
+                        }
                     } catch {
                         if !Task.isCancelled { finish("อ่านจอไม่สำเร็จ: \(error.localizedDescription)") }
                         return
@@ -605,12 +618,19 @@ final class QuestRunner {
                     await Clicker.click(at: p)
                     lastClick = p
                     lastNPC = labelCenter
+                    lastNPCStep = step.id
                     anchor = p
 
                 case .dialogUntilEnd:
                     let result: DialogResult
+                    afterBrowserDialog = browserSession != nil && step.key == "1"
                     do {
-                        result = try await runDialog(step, label: "รอบ \(loop)/\(total)", near: anchor)
+                        let label = "รอบ \(loop)/\(total)"
+                        if afterBrowserDialog {
+                            result = try await runBrowserDialog(step, label: label)
+                        } else {
+                            result = try await runDialog(step, label: label, near: anchor)
+                        }
                     } catch {
                         if !Task.isCancelled { finish("อ่านจอไม่สำเร็จ: \(error.localizedDescription)") }
                         return
@@ -645,16 +665,42 @@ final class QuestRunner {
                     case .closedBeforeEnd:
                         finish("หยุด: บทสนทนาปิดก่อนถึงหน้าสุดท้าย (\(done))")
                         return
+                    case .browserStuck:
+                        finish("หยุด: หน้า HTML ยังไม่เปลี่ยนหรือปุ่ม [1] ยังไม่พร้อม (\(done))")
+                        return
                     }
 
                 case .clickStartMouse:
                     await Clicker.click(at: startMouse)
                     lastClick = startMouse
+                    anchor = startMouse
 
                 case .clickPoint:
                     guard let p = step.point else { continue }
                     await Clicker.click(at: p)
                     lastClick = p
+                    if index + 1 < steps.count, steps[index + 1].kind == .dialogUntilEnd {
+                        anchor = p
+                    }
+                    if afterBrowserDialog {
+                        do {
+                            for attempt in 1...3 {
+                                guard await wait(ms: 400) else { return }
+                                if try !readBrowserDialog().open {
+                                    lastBrowserPage = nil
+                                    break
+                                }
+                                if attempt == 3 {
+                                    finish("หยุด: คลิกปิดเควสแล้ว แต่กล่อง NPC ยังเปิดอยู่")
+                                    return
+                                }
+                                await Clicker.click(at: p)
+                            }
+                        } catch {
+                            if !Task.isCancelled { finish(error.localizedDescription) }
+                            return
+                        }
+                    }
 
                 case .key:
                     guard let code = KeyMap.codes[step.key] else { continue }
@@ -702,6 +748,7 @@ final class QuestRunner {
                     }
                 }
 
+                if step.kind != .dialogUntilEnd { afterBrowserDialog = false }
                 let jitter = cfg.jitterMs > 0 ? Int.random(in: 0...cfg.jitterMs) : 0
                 guard await wait(ms: step.delayAfterMs + jitter) else { return }
             }
@@ -768,7 +815,77 @@ final class QuestRunner {
 
     private enum DialogResult {
         case finished, neverOpened, missingRequired, stopTextSeen, tooManyPresses
-        case unknownPage(String), closedBeforeEnd
+        case unknownPage(String), closedBeforeEnd, browserStuck
+    }
+
+    private struct BrowserDisconnected: LocalizedError {
+        var errorDescription: String? { "ขาดการเชื่อมต่อกับแท็บเกม" }
+    }
+
+    private func readBrowserDialog() throws -> BrowserDialog {
+        guard let snapshot = browserReader?.current(), snapshot.active, snapshot.session == browserSession else {
+            throw BrowserDisconnected()
+        }
+        return snapshot
+    }
+
+    private func runBrowserDialog(_ step: QuestStep, label: String) async throws -> DialogResult {
+        guard let keyCode = KeyMap.codes["1"] else { return .browserStuck }
+        let known = step.knownPages
+        let required = step.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stop = step.stopText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let end = step.endText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clock = ContinuousClock()
+        var deadline = clock.now.advanced(by: .milliseconds(step.timeoutMs))
+        var closedSince: ContinuousClock.Instant?
+        var candidate: String?
+        var sawRequired = required.isEmpty
+        var presses = 0
+
+        while true {
+            try Task.checkCancellation()
+            let page = try readBrowserDialog()
+            let hits = page.lines.map { TextHit(text: $0, rect: .zero) }
+            if !sawRequired, ScreenReader.findFuzzy(required, in: hits) != nil { sawRequired = true }
+            if !stop.isEmpty, ScreenReader.findFuzzy(stop, in: hits) != nil { return .stopTextSeen }
+            let success: DialogResult = sawRequired ? .finished : .missingRequired
+
+            if !page.open && presses > 0 {
+                if closedSince == nil { closedSince = clock.now }
+                if let closedSince, closedSince.duration(to: clock.now) >= .milliseconds(300) {
+                    lastBrowserPage = nil
+                    return known.isEmpty && end.isEmpty ? success : .closedBeforeEnd
+                }
+            } else {
+                closedSince = nil
+            }
+
+            if page.focused && page.open && !page.option.isEmpty && page.signature != lastBrowserPage {
+                if candidate == page.signature {
+                    let index = known.firstIndex { Self.sameLine($0, page.option) }
+                    let endByText = !end.isEmpty && Self.sameLine(end, page.option)
+                    if !known.isEmpty, index == nil, !endByText { return .unknownPage(page.option) }
+                    if presses >= step.maxPresses { return .tooManyPresses }
+                    let isEnd = endByText || (index != nil && index == known.indices.last)
+                    status = "\(label): กด 1 — \(page.option) (HTML)"
+                    await Clicker.press(keyCode: keyCode)
+                    lastBrowserPage = page.signature
+                    presses += 1
+                    candidate = nil
+                    if isEnd {
+                        try await Task.sleep(for: .milliseconds(min(step.retryMs, 1000)))
+                        return success
+                    }
+                    deadline = clock.now.advanced(by: .milliseconds(max(step.retryMs, 1000)))
+                } else {
+                    candidate = page.signature
+                }
+            } else {
+                candidate = nil
+            }
+            if clock.now >= deadline { return presses == 0 && !page.open ? .neverOpened : .browserStuck }
+            try await Task.sleep(for: .milliseconds(50))
+        }
     }
 
     /// Fuzzy "same line" test for OCR'd option lines.
@@ -796,27 +913,36 @@ final class QuestRunner {
         /// Images for this run: starts as the recording; a page recognised only by text gets its
         /// current look here (this run only; the tab's recording is never changed).
         var images = recordedImages
-        let pollNs: UInt64 = 120_000_000
+        let clock = ContinuousClock()
+        let target = try await ScreenReader.captureTarget(near: point)
+        var ocrCache = ScreenReader.DialogOCRCache()
 
         var sawRequired = required.isEmpty
         var presses = 0
         var lastPageKey: String?
         var lastPressAt = Date.distantPast
         var candidateKey: String?
-        var candidateReads = 0
+        var unknownReads = 0
         var missing = 0
+        var missingSince: ContinuousClock.Instant?
+        var lastOptionRect: CGRect?
         let openDeadline = Date().addingTimeInterval(Double(step.timeoutMs) / 1000)
 
         while !Task.isCancelled {
+            let nextRead = clock.now.advanced(by: .milliseconds(35))
             var shot: ScreenText?
-            if let region = dialogRegion { shot = try await ScreenReader.readRegionDetailed(region) }
-            if shot == nil { shot = try await ScreenReader.readScreenDetailed(near: point) }
+            if let region = dialogRegion {
+                shot = try await ScreenReader.readDetailed(target, region: region, cache: &ocrCache)
+            }
+            var readRegion = shot != nil
+            if shot == nil { shot = try await ScreenReader.readDetailed(target, cache: &ocrCache) }
             var hits = shot?.hits ?? []
             var option = ScreenReader.findDialogOption(key: step.key, in: hits)
 
             // Not in the usual spot: check the whole screen before deciding the dialog is gone.
-            if option == nil && dialogRegion != nil && (missing >= 1 || presses == 0) {
-                shot = try await ScreenReader.readScreenDetailed(near: point)
+            if option == nil && readRegion && (missing == 1 || (presses == 0 && missing == 0)) {
+                shot = try await ScreenReader.readDetailed(target, cache: &ocrCache)
+                readRegion = false
                 hits = shot?.hits ?? []
                 option = ScreenReader.findDialogOption(key: step.key, in: hits)
             }
@@ -824,31 +950,11 @@ final class QuestRunner {
             if !required.isEmpty && ScreenReader.findFuzzy(required, in: hits) != nil { sawRequired = true }
             if !stopWord.isEmpty && ScreenReader.findFuzzy(stopWord, in: hits) != nil { return .stopTextSeen }
 
-            guard let option, let shot else {
-                if presses == 0 {
-                    if Date() > openDeadline { return .neverOpened }
-                    status = "\(label): รอบทสนทนาขึ้น..."
-                } else {
-                    missing += 1
-                    if missing >= 2 {
-                        if !endText.isEmpty || !known.isEmpty { return .closedBeforeEnd }
-                        return sawRequired ? .finished : .missingRequired
-                    }
-                }
-                candidateKey = nil
-                try? await Task.sleep(nanoseconds: pollNs)
-                continue
-            }
-
-            missing = 0
-            dialogRegion = Self.region(aroundOption: option.rect)
-
-            // ---- Which page is this?
+            var look: Data?
             var pageIndex: Int?
             var how = ""
-            var look: Data?
-            if useImages {
-                look = ImageFingerprint.make(shot.image, crop: shot.pixelRect(for: ScreenReader.pageRect(around: option.rect)))
+            if let shot, let rect = option?.rect ?? lastOptionRect, useImages {
+                look = ImageFingerprint.make(shot.image, crop: shot.pixelRect(for: ScreenReader.pageRect(around: rect)))
                 if let look {
                     let scored = images.enumerated()
                         .compactMap { i, h in h.map { (index: i, distance: ImageFingerprint.distance(look, $0)) } }
@@ -857,20 +963,50 @@ final class QuestRunner {
                        scored.count < 2 || scored[1].distance - best.distance >= ImageFingerprint.requiredMargin {
                         pageIndex = best.index
                         how = "ภาพตรง \(Int(((1 - best.distance) * 100).rounded()))%"
+                        if option == nil { option = TextHit(text: "", rect: rect) }
                     }
                 }
             }
+
+            guard let option else {
+                missing += 1
+                if missingSince == nil { missingSince = clock.now }
+                if presses == 0 {
+                    if Date() > openDeadline { return .neverOpened }
+                    status = "\(label): รอบทสนทนาขึ้น..."
+                } else {
+                    if missing >= 3, let missingSince, missingSince.duration(to: clock.now) >= .milliseconds(240) {
+                        if !endText.isEmpty || !known.isEmpty { return .closedBeforeEnd }
+                        return sawRequired ? .finished : .missingRequired
+                    }
+                }
+                candidateKey = nil
+                unknownReads = 0
+                try await clock.sleep(until: nextRead)
+                continue
+            }
+
+            missing = 0
+            missingSince = nil
+            let updatedRegion = Self.region(aroundOption: option.rect).integral
+            if !readRegion || dialogRegion.map({
+                abs($0.minX - updatedRegion.minX) > 24 || abs($0.minY - updatedRegion.minY) > 24
+            }) != false {
+                dialogRegion = updatedRegion
+            }
+            lastOptionRect = option.rect
             if pageIndex == nil, let byText = known.firstIndex(where: { Self.sameLine($0, option.text) }) {
                 pageIndex = byText
                 how = "ข้อความ"
-                if useImages, let look {
-                    images[byText] = look
-                    debugLog("page \(byText + 1): recognised by text, using its current look for this run")
-                }
             }
             if pageIndex == nil && !known.isEmpty {
-                return .unknownPage(option.text)
+                candidateKey = nil
+                unknownReads += 1
+                if unknownReads >= 2 { return .unknownPage(option.text) }
+                try await clock.sleep(until: nextRead)
+                continue
             }
+            unknownReads = 0
 
             // Pages are compared by index when known, otherwise by their option text.
             let pageKey = pageIndex.map { "#\($0)" } ?? ScreenReader.normalize(option.text)
@@ -882,18 +1018,14 @@ final class QuestRunner {
             }
 
             // ---- New page: confirm on two reads in a row first.
-            if isNewPage {
-                if candidateKey == pageKey {
-                    candidateReads += 1
-                } else {
-                    candidateKey = pageKey
-                    candidateReads = 1
-                }
-                if candidateReads < 2 {
-                    try? await Task.sleep(nanoseconds: pollNs)
-                    continue
-                }
+            let matchesCandidate = candidateKey == pageKey
+                || (pageIndex == nil && candidateKey.map { Self.sameLine($0, pageKey) } == true)
+            if isNewPage && !matchesCandidate {
+                candidateKey = pageKey
+                try await clock.sleep(until: nextRead)
+                continue
             }
+            candidateKey = nil
 
             let stuck = Date().timeIntervalSince(lastPressAt) * 1000 > Double(step.retryMs)
             if isNewPage || stuck {
@@ -903,10 +1035,12 @@ final class QuestRunner {
                 let pageLabel = pageIndex.map { "หน้า \($0 + 1)/\(known.count) (\(how))" } ?? option.text
                 status = "\(label): กด \(step.key) — \(pageLabel)\(isNewPage ? "" : " (กดซ้ำ)")\(isEnd ? " · หน้าสุดท้าย" : "")"
                 await Clicker.press(keyCode: keyCode)
+                if isNewPage, useImages, how == "ข้อความ", let pageIndex, let look {
+                    images[pageIndex] = look
+                }
                 presses += 1
                 lastPageKey = pageKey
                 lastPressAt = Date()
-                candidateKey = nil
 
                 if isEnd {
                     // Give the game a moment to take the press, but never press the last page twice.
@@ -914,7 +1048,7 @@ final class QuestRunner {
                     return sawRequired ? .finished : .missingRequired
                 }
             }
-            try? await Task.sleep(nanoseconds: pollNs)
+            try await clock.sleep(until: nextRead)
         }
         return .finished
     }
