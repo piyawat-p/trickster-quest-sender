@@ -9,16 +9,24 @@ enum Clicker {
         CGEvent(source: nil)?.location ?? .zero
     }
 
-    static func click(at point: CGPoint) async {
+    static func click(at point: CGPoint, count: Int = 1) async {
         let source = CGEventSource(stateID: .hidSystemState)
         CGEvent(mouseEventSource: source, mouseType: .mouseMoved,
                 mouseCursorPosition: point, mouseButton: .left)?.post(tap: .cghidEventTap)
         try? await Task.sleep(nanoseconds: 40_000_000)
-        CGEvent(mouseEventSource: source, mouseType: .leftMouseDown,
-                mouseCursorPosition: point, mouseButton: .left)?.post(tap: .cghidEventTap)
-        try? await Task.sleep(nanoseconds: 60_000_000)
-        CGEvent(mouseEventSource: source, mouseType: .leftMouseUp,
-                mouseCursorPosition: point, mouseButton: .left)?.post(tap: .cghidEventTap)
+        for clickNumber in 1...count {
+            guard !Task.isCancelled else { return }
+            let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown,
+                               mouseCursorPosition: point, mouseButton: .left)
+            down?.setIntegerValueField(.mouseEventClickState, value: Int64(clickNumber))
+            down?.post(tap: .cghidEventTap)
+            try? await Task.sleep(nanoseconds: 60_000_000)
+            let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp,
+                             mouseCursorPosition: point, mouseButton: .left)
+            up?.setIntegerValueField(.mouseEventClickState, value: Int64(clickNumber))
+            up?.post(tap: .cghidEventTap)
+            if clickNumber < count { try? await Task.sleep(nanoseconds: 60_000_000) }
+        }
     }
 
     static func press(keyCode: CGKeyCode) async {

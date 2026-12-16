@@ -372,7 +372,7 @@ struct StepRow: View {
         case .clickStartMouse:
             Text("คลิกตรงที่เมาส์ชี้อยู่ตอนกด F8 (ให้ชี้ที่ NPC)")
                 .foregroundStyle(.secondary)
-        case .clickPoint:
+        case .clickPoint, .doubleClickPoint:
             Text(step.point.map { "(\(Int($0.x)), \(Int($0.y)))" } ?? "ยังไม่ตั้ง")
                 .monospacedDigit()
                 .foregroundStyle(step.point == nil ? .red : .primary)

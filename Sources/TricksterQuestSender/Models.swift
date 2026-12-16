@@ -10,6 +10,8 @@ enum StepKind: String, Codable, CaseIterable, Identifiable {
     case clickStartMouse
     /// Click a fixed screen position captured earlier.
     case clickPoint
+    /// Double-click a fixed screen position captured earlier.
+    case doubleClickPoint
     /// Press a keyboard key (e.g. "1" to choose dialog option [1]).
     case key
     /// Read the screen until the text appears; stop the whole run if it never does.
@@ -25,6 +27,7 @@ enum StepKind: String, Codable, CaseIterable, Identifiable {
         case .dialogUntilEnd: return "กดตัวเลือกจนบทสนทนาจบ"
         case .clickStartMouse: return "คลิกตรงเมาส์ตอนเริ่ม"
         case .clickPoint: return "คลิกตำแหน่งที่จับไว้"
+        case .doubleClickPoint: return "ดับเบิลคลิกตำแหน่งที่จับไว้"
         case .key: return "กดปุ่มคีย์บอร์ด"
         case .waitText: return "เช็กข้อความบนจอ"
         case .clickText: return "คลิกที่ข้อความ"

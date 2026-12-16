@@ -115,7 +115,7 @@ final class QuestRunner {
             status = "ชี้เมาส์ที่ NPC แล้วกด F8 เพื่อเริ่ม"
             return
         }
-        if let s = steps.first(where: { $0.kind == .clickPoint && $0.point == nil }) {
+        if let s = steps.first(where: { ($0.kind == .clickPoint || $0.kind == .doubleClickPoint) && $0.point == nil }) {
             status = "ยังไม่ได้จับตำแหน่ง: \(s.name)"
             return
         }
@@ -681,9 +681,10 @@ final class QuestRunner {
                     lastClick = startMouse
                     anchor = startMouse
 
-                case .clickPoint:
+                case .clickPoint, .doubleClickPoint:
                     guard let p = step.point else { continue }
-                    await Clicker.click(at: p)
+                    let clickCount = step.kind == .doubleClickPoint ? 2 : 1
+                    await Clicker.click(at: p, count: clickCount)
                     lastClick = p
                     if index + 1 < steps.count, steps[index + 1].kind == .dialogUntilEnd {
                         anchor = p
@@ -700,7 +701,7 @@ final class QuestRunner {
                                     finish("หยุด: คลิกปิดเควสแล้ว แต่กล่อง NPC ยังเปิดอยู่")
                                     return
                                 }
-                                await Clicker.click(at: p)
+                                await Clicker.click(at: p, count: clickCount)
                             }
                         } catch {
                             if !Task.isCancelled { finish(error.localizedDescription) }
