@@ -5,15 +5,15 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
         <title>Trickster Quest Sender for macOS</title>
         <link>https://github.com/piyawat-p/trickster-quest-sender/releases</link>
         <item>
-            <title>Trickster Quest Sender 1.1.2</title>
-            <pubDate>Wed, 16 Dec 2026 03:28:26 +0000</pubDate>
-            <sparkle:version>1.1.2</sparkle:version>
-            <sparkle:shortVersionString>1.1.2</sparkle:shortVersionString>
+            <title>Trickster Quest Sender 1.1.3</title>
+            <pubDate>Mon, 21 Dec 2026 19:13:39 +0000</pubDate>
+            <sparkle:version>1.1.3</sparkle:version>
+            <sparkle:shortVersionString>1.1.3</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-            <enclosure url="https://github.com/piyawat-p/trickster-quest-sender/releases/download/macos-v1.1.2/TricksterQuestSender-macOS-1.1.2.dmg" length="2409571" type="application/octet-stream" sparkle:edSignature="U1Gkkuk4Aj8snaLDA+FD196KS9b8goq3eiaQN0A5U9i1+LlYqq4VA13AIMDsNpCyWvVgBqDcI8tXM/+vZXAoCQ=="></enclosure>
+            <enclosure url="https://github.com/piyawat-p/trickster-quest-sender/releases/download/macos-v1.1.3/TricksterQuestSender-macOS-1.1.3.dmg" length="2434707" type="application/octet-stream" sparkle:edSignature="GDxhaNGBNQApkcWqY/9Tsrj/SAvcg32Hc8G7q62r4aEdCVuYmeLQ7lcLhL+vkJlE+Q1ANiLV5w8iHK6rtbIDAw=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: G0aLgQ0Sr0j814y7+jv67N+6266ZmXxQKv1MmdgRtmJYy+MGVwYqWqnr0b4l6vgi9dXu9Ft/8/tgzr5WxpewCA==
+edSignature: L1TSlKLe5YTXUtie3lslfCXak3PenNpLFpYMiRq7+ts4HZ2x9kkZbLdw8nqxo0xXfMLKj5SjvR7fQsXeUnimDw==
 length: 1230
 -->

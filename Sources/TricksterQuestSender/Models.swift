@@ -49,6 +49,8 @@ struct QuestStep: Identifiable, Codable, Equatable {
     var x: Double? = nil
     var y: Double? = nil
     var key: String = "1"
+    /// Number of key actions in a step; zero repeats until stopped.
+    var keyPressCount: Int = 1
     /// Keyword for waitText/clickText, comma-separated NPC names for clickNPC,
     /// (optional) text that must appear at some point during the dialog for dialogUntilEnd,
     /// or (optional) for key: the dialog line to wait for before pressing.
@@ -97,7 +99,7 @@ struct QuestStep: Identifiable, Codable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, name, enabled, x, y, key, text, timeoutMs, delayAfterMs, npcOffsetY
+        case id, kind, name, enabled, x, y, key, keyPressCount, text, timeoutMs, delayAfterMs, npcOffsetY
         case stopText, retryMs, maxPresses, endText, endBodyText, pages, pageHashes
     }
 
@@ -117,6 +119,7 @@ extension QuestStep {
         x = try c.decodeIfPresent(Double.self, forKey: .x)
         y = try c.decodeIfPresent(Double.self, forKey: .y)
         key = try c.decodeIfPresent(String.self, forKey: .key) ?? "1"
+        keyPressCount = max(0, try c.decodeIfPresent(Int.self, forKey: .keyPressCount) ?? 1)
         text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
         timeoutMs = try c.decodeIfPresent(Int.self, forKey: .timeoutMs) ?? 3000
         delayAfterMs = try c.decodeIfPresent(Int.self, forKey: .delayAfterMs) ?? 600

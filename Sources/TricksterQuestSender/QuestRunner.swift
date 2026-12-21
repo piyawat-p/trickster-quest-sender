@@ -712,28 +712,44 @@ final class QuestRunner {
                 case .key:
                     guard let code = KeyMap.codes[step.key] else { continue }
                     let expect = step.text.trimmingCharacters(in: .whitespaces)
-                    if expect.isEmpty {
-                        await Clicker.press(keyCode: code)
-                    } else {
-                        let result: PressResult
-                        do {
-                            result = try await pressWhenVisible(expect, keyCode: code, label: "รอบ \(loop)/\(total)",
-                                                                step: step, near: anchor)
-                        } catch {
-                            if !Task.isCancelled { finish("อ่านจอไม่สำเร็จ: \(error.localizedDescription)") }
-                            return
-                        }
+                    var completedPresses = 0
+                    while step.keyPressCount == 0 || completedPresses < step.keyPressCount {
                         if Task.isCancelled { return }
-                        switch result {
-                        case .pressed:
-                            break
-                        case .notFound:
-                            finish("หยุด: ไม่เจอหน้า “\(expect)” ในรอบที่ \(loop) (ส่งไปแล้ว \(loop - 1) รอบ)")
-                            return
-                        case .stuck:
-                            finish("หยุด: กดแล้วหน้า “\(expect)” ไม่เปลี่ยน (รอบที่ \(loop))")
-                            return
+                        if cfg.stopIfMouseMoved, let last = lastClick {
+                            let now = Clicker.currentLocation
+                            if hypot(now.x - last.x, now.y - last.y) > 30 {
+                                stop(reason: "หยุดเพราะมีการขยับเมาส์ (รอบที่ \(loop))")
+                                return
+                            }
                         }
+                        if step.keyPressCount != 1 {
+                            let totalPresses = step.keyPressCount == 0 ? "∞" : "\(step.keyPressCount)"
+                            status = "รอบ \(loop)/\(total): กด \(step.key) ครั้งที่ \(completedPresses + 1)/\(totalPresses)"
+                        }
+                        if expect.isEmpty {
+                            await Clicker.press(keyCode: code)
+                        } else {
+                            let result: PressResult
+                            do {
+                                result = try await pressWhenVisible(expect, keyCode: code, label: "รอบ \(loop)/\(total)",
+                                                                    step: step, near: anchor)
+                            } catch {
+                                if !Task.isCancelled { finish("อ่านจอไม่สำเร็จ: \(error.localizedDescription)") }
+                                return
+                            }
+                            if Task.isCancelled { return }
+                            switch result {
+                            case .pressed:
+                                break
+                            case .notFound:
+                                finish("หยุด: ไม่เจอหน้า “\(expect)” ในรอบที่ \(loop) (ส่งไปแล้ว \(loop - 1) รอบ)")
+                                return
+                            case .stuck:
+                                finish("หยุด: กดแล้วหน้า “\(expect)” ไม่เปลี่ยน (รอบที่ \(loop))")
+                                return
+                            }
+                        }
+                        completedPresses += 1
                     }
 
                 case .waitText, .clickText:

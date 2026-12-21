@@ -389,6 +389,14 @@ struct StepRow: View {
             }
             .labelsHidden()
             .frame(width: 90)
+            Text("จำนวนครั้ง (0 = ไม่จำกัด)")
+            TextField("1", value: $step.keyPressCount, format: .number.grouping(.never))
+                .frame(width: 55)
+                .accessibilityLabel("จำนวนครั้งที่กด 0 คือไม่จำกัด")
+                .help("0 = กดต่อเนื่องจนกว่าจะหยุด ค่าเริ่มต้นคือ 1")
+                .onChange(of: step.keyPressCount) { _, value in
+                    if value < 0 { step.keyPressCount = 0 }
+                }
             TextField("รอให้เจอข้อความนี้ก่อนกด (เว้นว่าง = กดเลย)", text: $step.text)
                 .frame(width: 260)
                 .help("ถ้าใส่ไว้: รอจนเห็นข้อความนี้ → กด → รอจนข้อความหายไป (เปลี่ยนหน้า) ถ้าไม่เปลี่ยนจะกดซ้ำ")
